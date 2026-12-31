@@ -1,8 +1,9 @@
-# JARVIS - fase 2 (Windows 10)
+# JARVIS - fase 3: janela própria (Windows 10)
 # Instalar: py -3.12 -m pip install SpeechRecognition PyAudio pywin32
 # Rodar:    py -3.12 jarvis.py
 
 import base64
+import ctypes
 import datetime
 import email
 import hashlib
@@ -10,9 +11,13 @@ import http.server
 import imaplib
 import json
 import os
+import queue
 import re
 import secrets
+import sys
+import threading
 import time
+import tkinter as tk
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,12 +34,16 @@ except ImportError as erro:
     input("Pressione Enter para sair...")
     raise SystemExit(1)
 
-voz = win32com.client.Dispatch("SAPI.SpVoice")
+voz = None
 
-# Usa uma voz em português, se o Windows tiver uma instalada (416 = pt-BR)
-vozes_pt = voz.GetVoices("Language=416")
-if vozes_pt.Count > 0:
-    voz.Voice = vozes_pt.Item(0)
+
+def criar_voz():
+    nova = win32com.client.Dispatch("SAPI.SpVoice")
+    # Usa uma voz em português, se o Windows tiver uma instalada (416 = pt-BR)
+    vozes_pt = nova.GetVoices("Language=416")
+    if vozes_pt.Count > 0:
+        nova.Voice = vozes_pt.Item(0)
+    return nova
 
 
 def falar(texto):
@@ -42,10 +51,10 @@ def falar(texto):
     voz.Speak(texto)
 
 
-def ouvir(reconhecedor, microfone):
+def ouvir(reconhecedor, microfone, espera=5):
     """Escuta uma frase e devolve o texto em minúsculas ('' se não entender)."""
     try:
-        audio = reconhecedor.listen(microfone, timeout=5, phrase_time_limit=8)
+        audio = reconhecedor.listen(microfone, timeout=espera, phrase_time_limit=8)
         texto = reconhecedor.recognize_google(audio, language="pt-BR")
     except (sr.WaitTimeoutError, sr.UnknownValueError):
         return ""
@@ -326,45 +335,185 @@ def executar(comando):
     return True
 
 
-def modo_digitado():
-    falar("Sem microfone. Digite os comandos.")
-    while True:
-        comando = input("Você: ").strip().lower()
-        comando = re.sub(r"^jarvis\b[, ]*", "", comando)
-        if comando and not executar(comando):
-            break
+# ---------- Janela ----------
+FUNDO, PAINEL, AZUL, TEXTO, APAGADO = "#050b14", "#0b1828", "#35d6ff", "#d9f6ff", "#5d7f95"
 
 
-def main():
-    reconhecedor = sr.Recognizer()
+class Janela:
+    def __init__(self):
+        self.fila_tela = queue.Queue()      # o que vai aparecer na janela
+        self.fila_comandos = queue.Queue()  # comandos digitados ou dos botões
+        self.ouvindo = True
+        self.passo = 0
+
+        self.raiz = tk.Tk()
+        self.raiz.title("J.A.R.V.I.S.")
+        self.raiz.geometry("480x680")
+        self.raiz.minsize(420, 600)
+        self.raiz.configure(bg=FUNDO)
+
+        self.reator = tk.Canvas(self.raiz, width=220, height=220, bg=FUNDO, highlightthickness=0)
+        self.reator.pack(pady=(16, 0))
+        tk.Label(self.raiz, text="J.A.R.V.I.S.", font=("Segoe UI", 22, "bold"), fg=AZUL, bg=FUNDO).pack()
+        self.status = tk.Label(self.raiz, text="Iniciando...", font=("Segoe UI", 10), fg=APAGADO, bg=FUNDO)
+        self.status.pack(pady=(0, 8))
+
+        # Rodapé é posicionado antes do histórico para nunca sumir da janela
+        rodape = tk.Frame(self.raiz, bg=FUNDO)
+        rodape.pack(side="bottom", fill="x", padx=16, pady=(8, 16))
+        botoes = tk.Frame(self.raiz, bg=FUNDO)
+        botoes.pack(side="bottom", fill="x", padx=16)
+
+        self.historico = tk.Text(self.raiz, bg=PAINEL, fg=TEXTO, font=("Segoe UI", 10), wrap="word",
+                                 relief="flat", padx=12, pady=10, height=8, state="disabled")
+        self.historico.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        self.historico.tag_config("jarvis", foreground=AZUL)
+
+        self.botao_mic = self.botao(botoes, "Microfone: ligado", self.alternar_microfone)
+        self.botao(botoes, "Pausar música", lambda: self.enviar("pausa"))
+        self.botao(botoes, "Continuar", lambda: self.enviar("continua"))
+
+        self.entrada = tk.Entry(rodape, bg=PAINEL, fg=TEXTO, insertbackground=AZUL,
+                                font=("Segoe UI", 11), relief="flat")
+        self.entrada.pack(side="left", fill="x", expand=True, ipady=7)
+        self.entrada.bind("<Return>", lambda evento: self.digitado())
+        tk.Button(rodape, text="Enviar", command=self.digitado, bg=AZUL, fg=FUNDO, relief="flat",
+                  font=("Segoe UI", 10, "bold"), padx=14).pack(side="left", padx=(8, 0), fill="y")
+        self.entrada.focus_set()
+
+    def botao(self, pai, texto, acao):
+        botao = tk.Button(pai, text=texto, command=acao, bg=PAINEL, fg=TEXTO, relief="flat",
+                          activebackground=AZUL, activeforeground=FUNDO, font=("Segoe UI", 9), pady=5)
+        botao.pack(side="left", fill="x", expand=True, padx=2)
+        return botao
+
+    def alternar_microfone(self):
+        self.ouvindo = not self.ouvindo
+        self.botao_mic.config(text="Microfone: ligado" if self.ouvindo else "Microfone: desligado")
+
+    def enviar(self, comando):
+        self.fila_comandos.put(comando)
+
+    def digitado(self):
+        texto = self.entrada.get().strip().lower()
+        self.entrada.delete(0, "end")
+        if texto:
+            print(f"Você: {texto}")
+            self.enviar(re.sub(r"^jarvis\b[, ]*", "", texto))
+
+    # write e flush fazem os print() aparecerem na janela
+    def write(self, texto):
+        self.fila_tela.put(texto)
+
+    def flush(self):
+        pass
+
+    def atualizar(self):
+        while not self.fila_tela.empty():
+            item = self.fila_tela.get()
+            if item is None:
+                self.raiz.destroy()
+                return
+            if isinstance(item, tuple):
+                self.status.config(text=item[0])
+                continue
+            self.historico.config(state="normal")
+            self.historico.insert("end", item, "jarvis" if item.startswith("JARVIS") else "")
+            self.historico.see("end")
+            self.historico.config(state="disabled")
+        self.desenhar()
+        self.raiz.after(60, self.atualizar)
+
+    def desenhar(self):
+        """Reator animado do peito do Homem de Ferro."""
+        self.passo += 1
+        c, meio = self.reator, 110
+        c.delete("all")
+        for raio, largura, cor in ((100, 2, "#12405a"), (78, 6, AZUL), (50, 2, "#1b6f8f")):
+            c.create_oval(meio - raio, meio - raio, meio + raio, meio + raio, outline=cor, width=largura)
+        for i in range(10):
+            c.create_arc(meio - 90, meio - 90, meio + 90, meio + 90, start=self.passo * 3 + i * 36,
+                         extent=18, style="arc", outline=AZUL, width=8)
+        pulso = 24 + abs((self.passo % 30) - 15) / 3
+        c.create_oval(meio - pulso, meio - pulso, meio + pulso, meio + pulso, fill="#bff3ff", outline=AZUL, width=5)
+
+
+def trabalhar(janela):
+    """Ouve e executa em segundo plano, para a janela não travar."""
+    global voz
+    import pythoncom
+    pythoncom.CoInitialize()
+    status = lambda texto: janela.fila_tela.put((texto,))
+    microfone = None
     try:
-        microfone = sr.Microphone()
-        microfone.__enter__()
-    except (OSError, AttributeError):
-        modo_digitado()
-        return
-    try:
-        print("Ajustando o microfone, fique em silêncio...")
-        reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
-        falar("Sistemas online. Diga Jarvis seguido do comando.")
+        voz = criar_voz()
+        reconhecedor = sr.Recognizer()
+        try:
+            microfone = sr.Microphone()
+            microfone.__enter__()
+            status("Ajustando o microfone, fique em silêncio...")
+            reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
+            falar("Sistemas online. Diga Jarvis seguido do comando.")
+        except (OSError, AttributeError):
+            microfone = None
+            falar("Sem microfone. Digite os comandos.")
 
         ativo = True
         while ativo:
-            frase = ouvir(reconhecedor, microfone)
-            chamado = re.search(r"\b(?:jarvis|j[aá]rvis|jarbas)\b[,]?\s*(.*)", frase)
-            if chamado:
-                comando = chamado.group(1)
-            elif aguardando_musica and frase:
-                comando = frase  # resposta a "Qual música?", sem precisar dizer Jarvis
-            else:
-                continue
-            if not comando:
-                falar("Sim, senhor?")
-                comando = ouvir(reconhecedor, microfone)
+            try:
+                comando = janela.fila_comandos.get_nowait()
+            except queue.Empty:
+                if not (microfone and janela.ouvindo):
+                    status("Microfone desligado. Digite um comando.")
+                    time.sleep(0.2)
+                    continue
+                status("Ouvindo... diga \"Jarvis\"")
+                frase = ouvir(reconhecedor, microfone, espera=1)
+                if not janela.ouvindo:
+                    continue
+                chamado = re.search(r"\b(?:jarvis|j[aá]rvis|jarbas)\b[,]?\s*(.*)", frase)
+                if chamado:
+                    comando = chamado.group(1)
+                    if not comando:
+                        falar("Sim, senhor?")
+                        status("Pode falar...")
+                        comando = ouvir(reconhecedor, microfone)
+                elif aguardando_musica and frase:
+                    comando = frase
+                else:
+                    continue
             if comando:
+                status("Processando...")
                 ativo = executar(comando)
+        janela.fila_tela.put(None)  # "Jarvis, desligar" fecha a janela
+    except Exception as erro:
+        print(f"Erro: {erro}")
+        status("Algo deu errado. Feche e abra o Jarvis.")
     finally:
-        microfone.__exit__(None, None, None)
+        if microfone:
+            microfone.__exit__(None, None, None)
+
+
+def console(mostrar):
+    """Esconde ou mostra a janela preta do CMD."""
+    try:
+        ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 5 if mostrar else 0)
+    except AttributeError:
+        pass  # fora do Windows
+
+
+def main():
+    janela = Janela()
+    saida = sys.stdout
+    sys.stdout = janela
+    console(False)
+    try:
+        threading.Thread(target=trabalhar, args=(janela,), daemon=True).start()
+        janela.atualizar()
+        janela.raiz.mainloop()
+    finally:
+        sys.stdout = saida
+        console(True)
 
 
 if __name__ == "__main__":
