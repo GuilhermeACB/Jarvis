@@ -15,6 +15,7 @@ import queue
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -46,9 +47,35 @@ def criar_voz():
     return nova
 
 
+# Voz neural masculina; pitch negativo deixa mais grave
+VOZ_NEURAL = "pt-BR-AntonioNeural"
+TOM = "-8Hz"
+VELOCIDADE = "+5%"
+
+
+def falar_neural(texto):
+    """Fala com a voz neural. Devolve False se não der (sem internet ou sem edge-tts)."""
+    try:
+        import edge_tts
+        with tempfile.TemporaryDirectory() as pasta:
+            audio = os.path.join(pasta, "fala.mp3")
+            edge_tts.Communicate(texto, VOZ_NEURAL, pitch=TOM, rate=VELOCIDADE).save_sync(audio)
+            mci = ctypes.windll.winmm.mciSendStringW
+            if mci(f'open "{audio}" type mpegvideo alias fala', None, 0, None):
+                return False
+            try:
+                return mci("play fala wait", None, 0, None) == 0
+            finally:
+                mci("close fala", None, 0, None)
+    except Exception as erro:
+        print(f"(voz neural indisponível: {erro})")
+        return False
+
+
 def falar(texto):
     print(f"JARVIS: {texto}")
-    voz.Speak(texto)
+    if not falar_neural(texto):
+        voz.Speak(texto)
 
 
 def ouvir(reconhecedor, microfone, espera=5):
