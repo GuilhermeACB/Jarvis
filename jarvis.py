@@ -3291,7 +3291,7 @@ def comando_de_abrir(comando):
 
 # ---------- Controlar o computador ----------
 CORTESIA = (r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|já|jarvis|é|pra|para|ped\w+|falei|mandei|"
-            r"disse|(?:es)?tou|tô|ei) )*")
+            r"disse|(?:es)?tou|tô|ei|hey|cara|mano|preciso|precisava|gostaria|tem como|dá|ô) )*")
 LER_EMAIL = re.compile(CORTESIA + r"(?:l[êe]r?|leia|abr\w+|mostr\w+|fal(?:a|ar|e)|(?:me )?(?:diz|diga|conta)|o que (?:diz|fala|tem|está escrito|tá escrito)|(?=(?:o|a) (?:do|da|de|primeir|segund|terceir)))\b"
                        r"(?: (?:pra|para) mim)? ?(?:(?:no|na|n?ess[ae]) )?(?P<qual>.+)")
 MARCAR_LIDO = re.compile(CORTESIA + r"(?:marc|marqu|coloc|coloqu|bot|deix|põe)\w* ?(?P<qual>.*?) ?(?:como|de) (?:já )?lid[oa]s?(?P<resto>(?: (?:por favor|agora|aí|jarvis|(?:pra|para) mim|(?:(?:n?[oa]s?|do|meus?) )*(?:e-?mails?|gmail)))*)")
@@ -3301,9 +3301,15 @@ ENCERRAR_PROGRAMA = re.compile(CORTESIA + r"(?:encerr\w+|finaliz\w+|termin\w+|ma
 NAO_E_PROGRAMA = r"\b(?:lembretes?|alarmes?|despertador|timer|tarefas?|conversa|papo|assunto|pesquisa|aba|abas|jarvis|músicas?|som|volume|voz|microfone|pausa|print)\b"
 PRINT = re.compile(CORTESIA + r"(?:(?:tir\w+|faz\w*|faça|bat\w+|salv\w+|captur\w+|d[áa]r?) )?(?:(?:um|uma|o|a) )?"
                    r"(?:prints?(?: ?screen)?|captura|foto|screenshot|tela)(?: (?:d?[aeo]|dessa|desta|minha))?(?: (?:tela|computador|pc))?(?: (?:por favor|agora|aí|pra mim))*")
-BLOQUEAR = re.compile(CORTESIA + r"(?:bloque\w+|tranc\w+|trav\w+) (?:(?:o|a|meu|minha) )?(?:computador|pc|tela|máquina|windows|notebook)\b.*")
+BLOQUEAR = re.compile(CORTESIA + r"(?:bloque\w+|tranc\w+|trav\w+) (?:(?:o|a|meu|minha|aí) )*(?:computador|pc|tela|máquina|windows|notebook)\b.*")
 ENERGIA = re.compile(CORTESIA + r"(?P<acao>deslig\w+|reinici\w+|suspend\w+|hibern\w+|(?:coloc\w+|bot\w+|põe) (?=.*\b(?:dormir|suspender|suspensão)\b)) ?"
-                     r"(?:(?:o|a|meu|minha) )?(?:computador|pc|máquina|windows|notebook)\b(?P<resto>.*)")
+                     r"(?:(?:o|a|meu|minha|esse|este|essa|aí|aqui|do|de|no|todo|inteiro|sistema) )*(?:computador|pc|p c|máquina|windows|notebook|note|sistema)\b(?P<resto>.*)")
+# Outros jeitos de pedir a mesma coisa viram a frase acima. "Reinicia", sozinho, também é o computador
+REINICIAR = ((re.compile(r"\b(?:restart(?:a|ar|e)|reset(?:a|ar|e)|reboot(?:a|ar)|reinicializ(?:a|ar|e)|reenici(?:a|ar|e)|re inicia)\b"), "reinicia"),
+             (re.compile(r"\b(?:dá|dar|dê|faz|faça|fazer) (?:um|uma|o|a) (?:restart|reset|reboot|reiniciada|reinicialização|resetada) (?:n[oa]|d[oa]|em) "), "reinicia "),
+             (re.compile(r"\b(?:faz|faça|fazer|manda|mandar) ((?:(?:o|meu|esse) )+(?:pc|computador|notebook)) (?:reiniciar|desligar)\b"), None),
+             (re.compile(r"\b(?:desliga(?:r)?|desligue) e (?:liga(?:r)?|ligue)(?: de novo)?(?= (?:o|a|meu|esse) )"), "reinicia"),
+             (re.compile(r"^((?:(?:por favor|você|pode|eu|quero|que|jarvis) )*)reinici(?:a|ar|e)(?: (?:aí|agora|tudo|por favor))*$"), r"\1reinicia o computador"))
 NAO_DESLIGAR = re.compile(r"\b(?:cancel\w+|par[ae]r?|não|desist\w+|esque[cç]\w+)\b.*\b(?:deslig\w+|reinici\w+|suspen\w+)\b")
 CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|confirmo|confirmado|com certeza|positivo|ok|tá|manda ver|desligar?|reiniciar?|suspender?|marcar?|"
                        r"por favor|jarvis|senhor)[, ]*)+")
@@ -3487,6 +3493,13 @@ def esvaziar_lixeira():
     return ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 7) == 0  # a pessoa já confirmou falando
 
 
+def pede_energia(comando):
+    """A frase que manda desligar, reiniciar ou suspender, já no jeito padrão; None se não for uma ordem dessas."""
+    for padrao, certo in REINICIAR:
+        comando = padrao.sub(certo or (lambda achado: f"{'reinicia' if achado[0].endswith('reiniciar') else 'desliga'} {achado[1]}"), comando)
+    return comando if ENERGIA.match(comando) and not re.search(PERGUNTA, comando) and not re.search(r"\b(?:reinici|deslig)(?:ou|ando|ava)\b|\bsozinho\b", comando) else None
+
+
 def comando_do_computador(comando):
     """Fechar, minimizar, print, bloquear e desligar. Devolve False se não for com ele."""
     global esperando_sim, desligamento
@@ -3538,11 +3551,11 @@ def comando_do_computador(comando):
         falar(f"Posso encerrar {certo} à força? O que não estiver salvo se perde.")
         esperando_sim = "forçar", (certo, caminho), time.time() + 30
         return True
-    if energia := ENERGIA.match(comando):
+    if energia := ENERGIA.match(pede_energia(comando) or ""):
         if re.search(r"\bnão\b", comando):
             return False
         acao = "desligar" if energia["acao"].startswith("deslig") else "reiniciar" if energia["acao"].startswith("reinici") else "suspender"
-        resto, agora, quando = re.sub(r"\b(?:por favor|agora|(?:pra|para) mim|(?:pra|para) dormir|em suspensão|jarvis)\b", " ", energia["resto"]).strip(), datetime.datetime.now(), None
+        resto, agora, quando = re.sub(r"\b(?:por favor|agora|aí|logo|de novo|(?:pra|para) mim|(?:pra|para) dormir|em suspensão|jarvis)\b", " ", energia["resto"]).strip(), datetime.datetime.now(), None
         if resto:
             duracao = re.search(r"\b(?:em|daqui|dentro|depois|após)\b|\bminutos?\b|\bsegundos?\b|\bmeia hora\b", resto)
             quando = horario_do_pedido(resto, agora, "timer" if duracao else "alarme")[0]
@@ -4261,6 +4274,8 @@ def comando_de_diagnostico(comando):
     """"Olha a minha tela" ou "por que o Rocket League fechou". Devolve False se não for com ele."""
     global esperando_tela
     comando = " ".join(comando.split()).strip(" .,!?")
+    if pede_energia(comando):
+        return False  # "reinicia meu PC" é ordem, não queixa
     if re.search(r"\b(?:bolsa|ações|ação|preço|dólar|valor|mercado|avião|rua|chuva)\b", comando):
         return False  # "por que o Google caiu na bolsa" é notícia, e não programa com defeito
     esperava, esperando_tela = esperando_tela, None
@@ -5002,7 +5017,7 @@ def site_pedido(nome):
 
 # ---------- Dois pedidos na mesma frase ----------
 _ORDEM = (r"(?:(?:me )?(?:abr(?:a|e|ir)|fech(?:a|e|ar)|to(?:ca|que|car)|coloc(?:a|ar)|coloque|bot(?:a|ar|e)|põe|aument(?:a|ar|e)|abaix(?:a|ar|e)|diminu(?:i|a|ir)|minimiz(?:a|ar|e)|maximiz(?:a|ar|e)|paus(?:a|ar|e)|"
-          r"tir(?:a|ar|e)|lig(?:a|ar|ue)|desliga|despert(?:a|e|ar)|inici(?:a|ar|e)|test(?:a|ar|e)|mostr(?:a|ar|e)|acord(?:a|e)|fal(?:a|e)|diz)\b)")
+          r"tir(?:a|ar|e)|lig(?:a|ar|ue)|desliga|reinici(?:a|ar|e)|bloque(?:ia|ar|ie)|despert(?:a|e|ar)|inici(?:a|ar|e)|test(?:a|ar|e)|mostr(?:a|ar|e)|acord(?:a|e)|fal(?:a|e)|diz)\b)")
 SEPARAR_PEDIDOS = re.compile(rf"(?:,? e(?: (?:depois|também|aí|já|aproveita e))?|,? depois|,)\s+(?={_ORDEM} \w)")
 # Aqui o "e" faz parte do texto: tarefa, lembrete, lista, memória, digitação, pesquisa e modos
 UM_SO = re.compile(r"\b(?:anot\w+|adicion\w+|lembr\w+|lista|digit\w+|escrev\w+|pesquis\w+|procur\w+|modo|tarefa|guard\w+|não|se|quando|traduz\w*|cont\w+|expli\w+)\b")
@@ -5012,6 +5027,8 @@ def separar_pedidos(comando):
     """"Abre a Steam e toca um rock" vira dois pedidos. Na dúvida, devolve um só."""
     if UM_SO.search(comando) or re.search(PERGUNTA, comando):
         return [comando]
+    if pede_energia(comando) and re.search(r"\bdeslig\w+ e lig", comando):
+        return [comando]  # é reiniciar
     if re.search(r"\babr\w+ (?:o )?spotify,? (?:e|depois)\b", comando):
         return [comando]  # "abre o Spotify e toca X" já é um pedido só de música
     inicio = re.match(_POLIDO + _ORDEM + r" \w", comando)

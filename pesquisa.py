@@ -183,7 +183,7 @@ Use FAZER só para o que ele está mandando fazer agora. Pergunta, opinião, com
 com "não" se respondem conversando, sem FAZER. Não invente nome que ele não disse, e não use FAZER para o que não está na lista.
 Fora do FAZER, nada é feito: nunca diga "vou ajustar", "pode deixar" ou "já mudei". Se ele mandar fazer algo que não está na
 lista, diga que isso você ainda não sabe fazer.
-- "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador", "desliga o computador em 30 minutos"
+- "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador", "reinicia o computador", "coloca o computador para dormir", "desliga o computador em 30 minutos"
 - "quanto falta pro alarme", "inicia junto com o Windows", "faz uma cópia dos meus dados", "confere o relógio", "ajuda de música" (ou outro assunto)
 - "me lembra de beber água a cada hora", "para de me lembrar de beber água", "esvazia a lixeira"
 - "maximiza o Opera", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "nova aba", "tela cheia", "testa a internet", "desliga a tela"
