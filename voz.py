@@ -62,7 +62,8 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "william": ("William, internacional", "en-AU-WilliamMultilingualNeural", "-8Hz"),
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
 }
-VOZES_FISH = {  # as três primeiras são da própria Fish Audio, e não cópia de alguém
+VOZES_FISH = {  # as quatro primeiras são da própria Fish Audio, e não cópia de alguém
+    "98829894c10249a3bc3918f20d718858": "André, 40 anos, de boa",
     "2607a41f6f0c4a8bb12cae5f84e1fc64": "Caio, jovem e brincalhão",
     "b3a986e628a2415796b56c34479f3bc5": "Samuel, jovem e tranquilo",
     "0ffee1af32254090b3630823baade12b": "Rafael, jovem e animado",
