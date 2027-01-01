@@ -122,6 +122,10 @@ FERRAMENTAS = [
     {"name": "cotacao", "description": "Cotação atual de uma moeda ou do bitcoin em reais.",
      "parameters": {"type": "object", "properties": {
          "moeda": {"type": "string", "description": "Código, como USD, EUR, GBP, ARS ou BTC"}}, "required": ["moeda"]}},
+    {"name": "previsao_do_tempo", "description": "Temperatura de agora e previsão de 7 dias de uma cidade.",
+     "parameters": {"type": "object", "properties": {
+         "cidade": {"type": "string", "description": "Só o nome da cidade"},
+         "estado": {"type": "string", "description": "Estado ou país, se souber"}}, "required": ["cidade"]}},
     {"name": "ler_pagina", "description": "Abre uma página e devolve o texto e os links dela. Use endereços vindos das buscas, "
      "de outras páginas, do usuário, ou de sites oficiais que você conhece (sem parâmetros).",
      "parameters": {"type": "object", "properties": {
@@ -486,6 +490,25 @@ class Pesquisa:
                 "nome": dados["name"], "reais": dados["bid"], "variacao_no_dia_%": dados["pctChange"],
                 "horario": dados["create_date"]}
 
+    def previsao_do_tempo(self, cidade, estado=""):
+        dizer("etapa", texto=f"Vendo a previsão do tempo: {cidade}")
+        lugares = baixar_json("https://geocoding-api.open-meteo.com/v1/search", name=cidade.split(",")[0].strip(), count=10,
+                              language="pt").get("results")
+        if not lugares:
+            return "cidade não encontrada"
+        lugar = next((x for x in lugares if estado and estado.lower() in (x.get("admin1", "").lower(), x.get("country", "").lower())),
+                     lugares[0])
+        dados = baixar_json("https://api.open-meteo.com/v1/forecast", latitude=lugar["latitude"], longitude=lugar["longitude"],
+                            timezone="auto", forecast_days=7, current="temperature_2m,apparent_temperature,precipitation",
+                            daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+        dias, semana = dados["daily"], ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+        return {"fonte": self.fonte("Open-Meteo - previsão do tempo", "https://open-meteo.com/"),
+                "lugar": f"{lugar['name']}, {lugar.get('admin1', '')}", "graus_agora": dados["current"]["temperature_2m"],
+                "sensacao": dados["current"]["apparent_temperature"], "chuva_agora_mm": dados["current"]["precipitation"],
+                "dias": [{"data": dia, "dia": semana[datetime.date.fromisoformat(dia).weekday()],
+                          "max": dias["temperature_2m_max"][i], "min": dias["temperature_2m_min"][i],
+                          "chance_de_chuva_%": dias["precipitation_probability_max"][i]} for i, dia in enumerate(dias["time"])]}
+
     def serie_oficial(self, nome):
         codigo, descricao = SERIES[nome]
         fim = datetime.date.today()
@@ -647,7 +670,7 @@ def adiantar(busca, pergunta):
     return [{"ferramenta": n, "pedido": a, **r} for (n, a), r in zip(pedidos, feitos) if r and "erro" not in r]
 
 
-def responder(chave, pergunta, historico, chave_busca=None):
+def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
     comeco = time.time()
     busca = Pesquisa(pergunta, chave_busca)
     agora = datetime.datetime.now()
@@ -659,6 +682,9 @@ def responder(chave, pergunta, historico, chave_busca=None):
     dizer("etapa", texto="Pensando...")
     modelos, obtido, rodada = list(MODELOS_A_FUNDO if busca.a_fundo else MODELOS), adiantar(busca, pergunta), 0
     instrucoes = INSTRUCOES.format(agora=agora.strftime("%d/%m/%Y, %H:%M")) + ("" if busca.a_fundo else RAPIDO)
+    if cidade:
+        instrucoes += (f"\n\nO usuário mora em {cidade}. Se a pergunta não disser o lugar, é essa a cidade. "
+                       "Para clima, use previsao_do_tempo.")
 
     def do_comeco():
         """A conversa com tudo que já foi encontrado."""
@@ -764,7 +790,8 @@ def main():
                 tavily(chave_busca, "Brasil", 1)
             dizer("resposta", texto="ok")
             return
-        dizer("resposta", **responder(chave, pedido["pergunta"], pedido.get("historico") or [], chave_busca))
+        dizer("resposta", **responder(chave, pedido["pergunta"], pedido.get("historico") or [], chave_busca,
+                                    str(pedido.get("cidade") or "")[:80]))
     except Falha as erro:
         dizer("erro", texto=str(erro))
     except Exception as erro:

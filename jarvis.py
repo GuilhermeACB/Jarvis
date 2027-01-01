@@ -429,8 +429,13 @@ def baixar_json(endereco, **campos):
 def buscar_clima(lugar):
     """Previsão do Open-Meteo para 'Cidade' ou 'Cidade, Estado'. None se não achar a cidade."""
     nome, _, estado = (parte.strip() for parte in lugar.partition(","))
-    achados = baixar_json("https://geocoding-api.open-meteo.com/v1/search",
-                          name=nome, count=10, language="pt").get("results", [])
+    achados, palavras = [], nome.split()
+    for fim in range(len(palavras), 0, -1):  # "maricá rio de janeiro" vem sem vírgula: tenta nomes cada vez menores
+        achados = baixar_json("https://geocoding-api.open-meteo.com/v1/search",
+                              name=" ".join(palavras[:fim]), count=10, language="pt").get("results", [])
+        if achados:
+            estado = estado or re.sub(r"^(?:no|na|em|do|da) ", "", " ".join(palavras[fim:]))
+            break
     if not achados:
         return None
     local = next((a for a in achados if estado and a.get("admin1", "").lower() == estado.lower()), achados[0])
@@ -455,16 +460,40 @@ def buscar_clima(lugar):
     }
 
 
+def minha_cidade():
+    try:
+        with open(ARQUIVO_CIDADE, encoding="utf-8-sig") as arquivo:
+            return arquivo.read().strip()
+    except OSError:
+        return ""
+
+
+def lugar_do_clima(comando):
+    """O lugar citado no pedido, ou '' quando é a cidade do usuário."""
+    resto = re.sub(r"\b(?:(?:n?ess[ea]|n?est[ea]|no|de|neste exato|nesse exato) (?:exato )?momento|depois de amanhã|(?:de |para |pra )?"
+                   r"(?:hoje|amanhã|agora)|(?:de|à|da) (?:manhã|tarde|noite)|(?:d?o|d?e|de) (?:tempo|clima|chuva|calor|frio)|"
+                   r"(?:d?a )?(?:temperatura|previsão)|atual(?:mente)?|por favor|jarvis|aqui|aí|lá fora|"
+                   r"(?:n?a |d?a |em )?minha cidade|(?:n?a |em )?(?:rua|casa))\b", " ", comando)
+    achado = re.search(r"\b(?:em|de|do|da|no|na|para|pra) (.+)", " ".join(resto.split()))
+    return achado.group(1).strip(" ?.,") if achado else ""
+
+
+OUTRO_DIA = r"\b(?:segunda|terça|quarta|quinta|sexta|sábado|domingo|semana|depois de amanhã|próximos dias)\b"
+
+
 def falar_clima(comando):
-    outra = re.search(r"\bem (.+)", comando)
-    lugar = re.sub(r"\b(?:hoje|amanhã|agora)\b", "", outra.group(1)).strip(" ?.,") if outra else ""
+    if re.search(OUTRO_DIA, comando) and pesquisador and pesquisador.configurada():
+        pesquisador.perguntar(comando)  # a IA tem a previsão da semana inteira
+        return
+    lugar, minha = lugar_do_clima(comando), minha_cidade()
+    if lugar.lower() == minha.partition(",")[0].strip().lower():
+        lugar = ""  # a própria cidade: usa a guardada, que tem o estado certo
     try:
         if not lugar:
-            if not os.path.exists(ARQUIVO_CIDADE):
+            if not minha:
                 falar("Falta configurar a sua cidade.")
                 return
-            with open(ARQUIVO_CIDADE, encoding="utf-8-sig") as arquivo:
-                lugar = arquivo.read().strip()
+            lugar = minha
         clima = buscar_clima(lugar)
     except Exception as erro:
         print(f"Erro no clima: {erro}")
@@ -483,8 +512,15 @@ def falar_clima(comando):
               f"{hoje['max']} graus, com {hoje['chuva']} por cento de chance de chuva.", na_barra=False)
 
 
-PEDIDO_CLIMA = (r"\b(?:clima|temperatura|previsão|chover|chuva|chovendo)\b|\b(?:o|do) tempo\b|^tempo\b"
-                r"|\b(?:fazendo|fazer) (?:frio|calor)\b")
+# Temperatura e previsão de outras coisas não são o clima
+NAO_E_CLIMA = (r"(?!.*\b(?:ângulo|círculo|triângulo|fahrenheit|kelvin|febre|corpo|corporal|ferve|ferver|forno|sol|lua|marte|vênus|"
+               r"planeta|dólar|euro|inflação|selic|economia|pib|eleiç\w+)\b)")
+PEDIDO_CLIMA = (r"\b(?:clima|temperatura|quantos graus|previsão|chover|chuva|chovendo)\b" + NAO_E_CLIMA +
+                r"|\b(?:o|do) tempo\b|^tempo\b"
+                r"|\b(?:fazendo|fazer|faz|está|tá|estar) (?:muito |bem |mais )?(?:frio|calor|quente|sol)\b")
+# Só nestes casos a cidade do usuário vai junto com a pergunta para a IA
+PERTO = (r"\b(?:aqui|perto|próxim[oa]s? (?:de mim|daqui)|minha (?:cidade|região)|moro|onde (?:eu )?(?:estou|vivo))\b|"
+         r"\bquantos graus\b|" + PEDIDO_CLIMA)
 
 
 TRAVA = threading.Lock()  # a janela e a voz usam os mesmos arquivos
@@ -901,10 +937,17 @@ class Pesquisador:
                     break
                 time.sleep(0.2)
 
+    @staticmethod
+    def cidade_se_preciso(pergunta, contexto):
+        """A cidade só sai do computador quando a conversa é sobre o lugar onde o usuário está."""
+        conversa = " ".join([pergunta] + [item["pergunta"] for item in contexto[-2:]]).lower()
+        return minha_cidade() if re.search(PERTO, conversa) else ""
+
     def rodar(self, numero, pergunta, contexto):
         comeco, entregue, erro = time.time(), False, None
         try:
-            for recado in self.conversar({"pergunta": pergunta, "historico": contexto}, numero):
+            for recado in self.conversar({"pergunta": pergunta, "historico": contexto,
+                                          "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
                 if recado["tipo"] == "etapa":
