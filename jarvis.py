@@ -1680,6 +1680,9 @@ ENCERRAR_CONVERSA = re.compile(
 
 def quer_encerrar(comando):
     """É para encerrar a conversa? O Jarvis continua aberto, só volta a esperar pelo nome."""
+    if re.fullmatch(r"(?:(?:pode|por favor|agora|então|já|jarvis) )*(?:encerr|finaliz|termin)(?:a|ar|e|ou)(?: (?:por favor|agora|aí|já|isso|tudo|jarvis|chefe))*",
+                    comando.strip(" .,!?")):
+        return True  # "encerra", sem dizer o quê
     return bool(ENCERRAR_CONVERSA.search(comando)) and len(comando.split()) <= 10 and not (
         re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando) or re.search(r"\bnão (?:\w+ )?(?:encerr|termin|finaliz|acab|fech|par|sai)", comando))
 
@@ -2377,7 +2380,7 @@ def executar(comando):
     elif re.search(r"\bdata\b|\bque dia\b", comando):
         mostrar_barra("hora")
         falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
-    elif re.search(r"\b(sair|desligar|encerrar|tchau)\b", comando):
+    elif re.search(r"\b(sair|desligar|tchau)\b", comando):
         falar("Até logo, senhor.")
         return False
     elif pesquisador and pesquisador.configurada():

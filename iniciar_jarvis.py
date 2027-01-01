@@ -4,6 +4,7 @@
 import concurrent.futures
 import ctypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,8 @@ import time
 import urllib.request
 import winreg
 
-URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/main/"
+URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/"
+VERSOES = "https://github.com/GuilhermeACB/Jarvis.git/info/refs?service=git-upload-pack"
 ARQUIVOS = ("pesquisa.py", "voz.py", "jarvis.py")  # o programa e os serviços de pesquisa e de voz
 PASTA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 JARVIS = os.path.join(PASTA, "jarvis.py")
@@ -25,10 +27,20 @@ def ler_local(caminho):
         return arquivo.read()
 
 
-def atualizar(nome):
+def versao_atual():
+    """Código da última versão enviada. Pelo nome "main" o GitHub ainda entrega a antiga por alguns minutos."""
+    try:
+        with urllib.request.urlopen(VERSOES, timeout=8) as resposta:
+            achado = re.search(rb"([0-9a-f]{40}) refs/heads/main\b", resposta.read(200_000))
+        return achado[1].decode() if achado else "main"
+    except Exception:
+        return "main"
+
+
+def atualizar(nome, versao="main"):
     caminho = os.path.join(PASTA, nome)
     try:
-        with urllib.request.urlopen(URL + nome, timeout=10) as resposta:
+        with urllib.request.urlopen(f"{URL}{versao}/{nome}", timeout=10) as resposta:
             novo = resposta.read()
         atual = ler_local(caminho)
         if novo.replace(b"\r\n", b"\n") == atual.replace(b"\r\n", b"\n"):
@@ -67,7 +79,8 @@ def achar_python():
 
 def main():
     with concurrent.futures.ThreadPoolExecutor() as grupo:  # ao mesmo tempo, para abrir rápido
-        list(grupo.map(atualizar, ARQUIVOS))
+        versao = versao_atual()  # os arquivos vêm todos da mesma versão
+        list(grupo.map(lambda nome: atualizar(nome, versao), ARQUIVOS))
     if not os.path.exists(JARVIS):
         avisar("Não encontrei o jarvis.py e não consegui baixá-lo. Verifique a internet e abra de novo.")
         return
