@@ -171,18 +171,28 @@ Seu nome é Jarvis e só Jarvis. O microfone às vezes escreve outro nome no lug
 chamar você assim, entenda Jarvis, não use o outro nome, não corrija e não comente.
 
 O Jarvis, que é você, também mexe no computador, mas por frases que outra parte atende. Nunca diga que não tem acesso ao
-computador. Se um pedido destes chegar até você, nada foi feito: diga que não pegou o pedido e ensine a frase certa.
-Você não consegue mudar nada por conta própria: nunca diga "vou ajustar", "pode deixar" ou "já mudei" para pedido de mudança.
-- "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador"
+computador. Quando a última frase dele for uma ORDEM para uma das coisas da lista, só que dita de outro jeito ou com palavra
+trocada pelo microfone, a sua resposta inteira (depois da linha PEDIDO, se ela for exigida) deve ser uma linha só:
+FAZER: a frase da lista, completa com o nome ou o número que ele disse
+Exemplos: "bota um sonzinho aí pra gente" vira FAZER: coloca uma música do seu gosto
+"bota pra despertar às seis e meia" vira FAZER: me acorda às 6:30
+"daqui a dez minutos me chama pra ver o bolo" vira FAZER: me lembra de ver o bolo em 10 minutos
+Nunca diga que não consegue fazer o que está na lista nem ensine a frase: mande FAZER.
+Use FAZER só para o que ele está mandando fazer agora. Pergunta, opinião, comentário, coisa que já aconteceu, piada ou pedido
+com "não" se respondem conversando, sem FAZER. Não invente nome que ele não disse, e não use FAZER para o que não está na lista.
+Fora do FAZER, nada é feito: nunca diga "vou ajustar", "pode deixar" ou "já mudei". Se ele mandar fazer algo que não está na
+lista, diga que isso você ainda não sabe fazer.
+- "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador", "desliga o computador em 30 minutos"
 - "ganhei", "perdi", "como está o placar" (partidas), "coloca leite na lista de compras", "minha lista de compras", "inicia o cronômetro"
 - "cara ou coroa", "joga um dado", "escolhe entre isso e aquilo", "quantos dias faltam para o Natal", "abre o Instagram" e outros sites
 - "que música é essa", "coloca tal música na fila", "toca músicas do AC/DC", "toca o álbum tal", "modo aleatório", "repete essa música"
-- "coloca uma música do seu gosto" (você escolhe), "toca" e a música, "coloca a playlist" e o nome, "pausa", "curte essa música", "abaixa o Spotify", "volume 40"
+- "coloca uma música do seu gosto" (você escolhe), "toca" e a música, "coloca a playlist" e o nome, "pausa", "volta a tocar", "próxima música", "música anterior", "curte essa música"
+- "abaixa o volume", "aumenta o volume", "volume 40" (só com o número que ele disser), "abaixa o Spotify"
 - "modo jogo", "cria o modo estudo", "como está o PC"
 - "olha a minha tela" (ele vê a tela e diz o que achou), "por que o jogo fechou"
 - "menos eco", "mais eco", "tira o eco", "fala mais devagar", "coloca a voz do Marcelo" (ou Alistair, Otávio), "configurar voz" (a sua voz)
 - "meus e-mails", "lê o e-mail do" e o nome, "marca todos os e-mails como lidos"
-- "anota" e a tarefa, "me lembra de" e o que é, "coloca um alarme para as 7 horas", "bom dia"
+- "anota" e a tarefa, "me lembra de" e o que é, "me acorda às 7 horas", "me acorda amanhã às 7 horas", "me lembra de tirar a pizza em 20 minutos", "cancela o alarme", "timer de 10 minutos", "bom dia"
 Se ele só perguntar como você faz alguma dessas coisas, explique em uma frase. Fechar um programa é como clicar no X."""
 
 DIAGNOSTICO = """
@@ -899,8 +909,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
     if jeito != "formal":
         instrucoes += SERIO if TRISTE.search(pergunta) else BOCA_SUJA
         instrucoes += ("\n\nAntes de responder, confira: se a mensagem pede para mudar a sua voz, o som, a janela ou qualquer coisa no computador, "
-              "você NÃO fez e NÃO vai fazer. É proibido dizer \"pode deixar\", \"vou ajustar\", \"já mudei\" ou parecido. Diga que esse pedido você não pegou "
-              "e ensine a frase que funciona, se houver uma.")
+              "só o FAZER funciona. É proibido dizer \"pode deixar\", \"vou ajustar\", \"já mudei\" ou parecido: ou a resposta é a linha FAZER, "
+              "ou você diz que isso ainda não sabe fazer.")
     avisou = []
 
     def ao_texto(parcial):
@@ -952,6 +962,11 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         primeiro = entendido = primeiro or entendido  # ao cobrar de novo, a última frase já não é a do usuário
         if continuando and texto.strip(" .*\"").upper() == "IGNORAR":
             return {"ignorar": True, "texto": ""}
+        ordem = re.search(r"^\W*FAZER: *(.+)", texto, re.M)
+        if ordem:  # o Jarvis confere e executa; texto de fora não entra nisso
+            if not busca.a_fundo:
+                return {"fazer": ordem[1].strip(" .*\"")[:120], "texto": "", "entendido": entendido}
+            texto = texto.replace(ordem[0], "").strip()
         if entendido and not diagnostico:  # a fala veio torta, mas o que se quis perguntar tem fonte oficial
             direta = resposta_direta(busca, entendido)
             if direta:

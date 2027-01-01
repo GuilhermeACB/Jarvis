@@ -2319,6 +2319,15 @@ def salvar_historico(lista):
     gravar(ARQUIVO_HISTORICO, json.dumps(lista[-50:], ensure_ascii=False, indent=1))
 
 
+# (o que a ordem faz, o que a pessoa precisa ter dito)
+DELICADO = ((r"\b(?:fech|forç|encerr)\w*", r"\b(?:fech|forç|encerr|sai|mata|matar|derrub|some|sum|tir|desl)\w*"),
+            (r"\b(?:deslig|reinici|suspend|dormir|bloque)\w*", r"\b(?:deslig|reinici|suspend|dormir|bloque|trav|desativ|apag|tir)\w*"),
+            (r"\b(?:apag|limp|esquec|esqueç|zer|exclu|delet|cancel|remov|tir)\w*", r"\b(?:apag|limp|esquec|esqueç|zer|exclu|delet|cancel|remov|tir|desmarc|sem|para|pare|desist|comprei|não)\w*"),
+            (r"\b(?:marc\w+ .*lid[oa]s?|curt\w+|descurt\w+)", r"\b(?:lid[oa]s?|curt|descurt|salv|gost|amei|favorit|like)\w*"))
+# Sair do Jarvis, e-mail em massa sem a palavra, e endereço de site dito pela IA
+NUNCA_PELA_IA = re.compile(r"^(?:jarvis )?(?:sair|desligar|encerrar|tchau)$|\bponto (?:com|net|org|br)\b|\w\.\w{2,}|https?:|\btudo sobre mim\b", re.I)
+
+
 class Pesquisador:
     """Cuida do processo de pesquisa: um por vez, que pode ser interrompido e não deixa nada na memória."""
     LIMITE = 130  # segundos; o serviço para sozinho antes disso
@@ -2337,6 +2346,7 @@ class Pesquisador:
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
         self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
         self.seguindo = False   # ouvindo a continuação da conversa, sem precisar do nome
+        self.obedecendo = False  # executando uma ordem que a IA entendeu: se ninguém atender, não volta para ela
 
     def em_conversa(self):
         sessao = self.sessao
@@ -2355,6 +2365,9 @@ class Pesquisador:
         return os.path.exists(ARQUIVO_PESQUISA) and tem_chave()
 
     def perguntar(self, pergunta, de_novo=False, diagnostico=None):
+        if self.obedecendo and not diagnostico:
+            falar("Não peguei esse pedido. Diga de outro jeito.")
+            return
         self.parar()
         guardada = None if de_novo or diagnostico or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
         if guardada:
@@ -2514,6 +2527,15 @@ class Pesquisador:
                     print("(Não pareceu ser comigo. Para continuar, diga \"Jarvis\".)")
                     mostrar_barra("fim")
                     return
+                elif recado["tipo"] == "resposta" and recado.get("fazer"):
+                    with self.trava:
+                        if numero != self.numero:
+                            return
+                        self.etapa = self.trabalho = None
+                    if recado.get("entendido"):
+                        self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), recado["entendido"])})
+                    self.prontas.put({"fazer": recado["fazer"], "pergunta": pergunta})
+                    return
                 elif recado["tipo"] == "resposta":
                     # Entrega já: fechar o navegador e limpar os arquivos pode levar uns segundos
                     with self.trava:
@@ -2557,10 +2579,26 @@ class Pesquisador:
             item, falou = self.prontas.get(), True
             if "erro" in item:
                 falar(item["erro"], tom="alerta")
+            elif "fazer" in item:
+                self.obedecer(item["fazer"], item["pergunta"])
             else:
                 self.mostrar_falando(item)
             mostrar_barra("fim")
         return falou
+
+    def obedecer(self, ordem, pergunta):
+        """Executa a ordem que a IA entendeu. O que apaga, fecha ou desliga só vale se a pessoa tiver dito isso."""
+        ordem = ordem.lower().strip()
+        pediu = all(re.search(jeitos, pergunta, re.I) for delicado, jeitos in DELICADO if re.search(delicado, ordem))
+        if not pediu or NUNCA_PELA_IA.search(ordem):
+            falar("Não entendi direito esse pedido. Diga de outro jeito.")
+            return
+        print(f"(Entendi como: {ordem})")
+        self.obedecendo = True
+        try:
+            executar(ordem)
+        finally:
+            self.obedecendo = False
 
     ESPERAR_VOZ = 2.5  # segundos; passou disso, o texto aparece mesmo sem som
 
@@ -3881,6 +3919,8 @@ def comando_de_diagnostico(comando):
     """"Olha a minha tela" ou "por que o Rocket League fechou". Devolve False se não for com ele."""
     global esperando_tela
     comando = " ".join(comando.split()).strip(" .,!?")
+    if re.search(r"\b(?:bolsa|ações|ação|preço|dólar|valor|mercado|avião|rua|chuva)\b", comando):
+        return False  # "por que o Google caiu na bolsa" é notícia, e não programa com defeito
     esperava, esperando_tela = esperando_tela, None
     if esperava and time.time() < esperava[1]:
         if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
