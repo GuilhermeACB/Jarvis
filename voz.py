@@ -709,8 +709,12 @@ class Locutor:
     def carregar():
         config = dict(PADRAO)
         try:
-            with open(ARQUIVO, encoding="utf-8") as arquivo:
-                lido = json.load(arquivo)
+            try:
+                with open(ARQUIVO, encoding="utf-8") as arquivo:
+                    lido = json.load(arquivo)
+            except ValueError:  # estragado por uma queda de luz: vale a reserva
+                with open(ARQUIVO + ".bak", encoding="utf-8") as arquivo:
+                    lido = json.load(arquivo)
             for campo, valor in lido.items():
                 if campo in LIMITES and isinstance(valor, (int, float)) and math.isfinite(valor):
                     config[campo] = min(LIMITES[campo][1], max(LIMITES[campo][0], valor))
@@ -727,9 +731,12 @@ class Locutor:
             config[campo] = round(min(maximo, max(minimo, config[campo])), 2)
         self.config = config
         self.suspensos.clear()
-        with open(ARQUIVO + ".novo", "w", encoding="utf-8") as arquivo:
-            json.dump(config, arquivo, ensure_ascii=False, indent=1)
-        os.replace(ARQUIVO + ".novo", ARQUIVO)
+        for destino in (ARQUIVO, ARQUIVO + ".bak"):  # no disco de verdade, e com reserva
+            with open(destino + ".novo", "w", encoding="utf-8") as arquivo:
+                json.dump(config, arquivo, ensure_ascii=False, indent=1)
+                arquivo.flush()
+                os.fsync(arquivo.fileno())
+            os.replace(destino + ".novo", destino)
 
     # Controles: podem ser chamados de qualquer lugar
     def nova_vez(self):

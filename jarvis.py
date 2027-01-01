@@ -1009,14 +1009,36 @@ aguardando_musica = False  # True: esperando o nome da música; "playlist": o da
 VER_PLAYLISTS = "playlist-read-private playlist-read-collaborative"  # para achar também as playlists do usuário
 
 
+def gravar(caminho, texto):
+    """Grava e espera chegar ao disco, com uma cópia reserva: se a luz cair no meio, sempre sobra uma das duas inteira."""
+    for destino in (caminho, caminho + ".bak"):
+        with open(destino + ".novo", "w", encoding="utf-8") as arquivo:
+            arquivo.write(texto)
+            arquivo.flush()
+            os.fsync(arquivo.fileno())
+        os.replace(destino + ".novo", destino)
+
+
+def ler_gravado(caminho, entender):
+    """Lê com "entender"; se o arquivo existir mas estiver estragado, usa a reserva. Sem arquivo, dá OSError."""
+    try:
+        with open(caminho, encoding="utf-8-sig") as arquivo:
+            texto = arquivo.read()
+        if "\0" in texto:
+            raise ValueError("arquivo estragado")
+        return entender(texto)
+    except ValueError:
+        with open(caminho + ".bak", encoding="utf-8-sig") as arquivo:
+            return entender(arquivo.read().replace("\0", ""))
+
+
 def pedir_token(dados):
     corpo = urllib.parse.urlencode(dados).encode()
     with urllib.request.urlopen("https://accounts.spotify.com/api/token", corpo, timeout=15) as resposta:
         token = json.load(resposta)
     token["expira"] = time.time() + token["expires_in"] - 60
     token.setdefault("refresh_token", dados.get("refresh_token"))
-    with open(ARQUIVO_TOKEN, "w", encoding="utf-8") as arquivo:
-        json.dump(token, arquivo)
+    gravar(ARQUIVO_TOKEN, json.dumps(token))
     return token["access_token"]
 
 
@@ -1063,13 +1085,12 @@ def token_spotify():
         client_id = arquivo.read().strip()
     if os.path.exists(ARQUIVO_TOKEN):
         try:
-            with open(ARQUIVO_TOKEN, encoding="utf-8") as arquivo:
-                token = json.load(arquivo)
+            token = ler_gravado(ARQUIVO_TOKEN, json.loads)
             if time.time() < token["expira"]:
                 return token["access_token"]
             return pedir_token({"grant_type": "refresh_token", "client_id": client_id,
                                 "refresh_token": token["refresh_token"]})
-        except (ValueError, KeyError, urllib.error.HTTPError):
+        except (ValueError, KeyError, FileNotFoundError, urllib.error.HTTPError):
             pass  # token inválido: pede autorização de novo
     return autorizar(client_id)
 
@@ -1484,15 +1505,16 @@ CONCLUIR = (r"\b(?:conclu(?:ir|i|í|a)|terminei|risc(?:a|ar|que)|(?:remov(?:e|er
 def ler_tarefas():
     if not os.path.exists(ARQUIVO_TAREFAS):
         return []
-    with TRAVA, open(ARQUIVO_TAREFAS, encoding="utf-8-sig") as arquivo:
-        return [linha.strip() for linha in arquivo if linha.strip()]
+    try:
+        with TRAVA:
+            return ler_gravado(ARQUIVO_TAREFAS, lambda texto: [linha.strip() for linha in texto.splitlines() if linha.strip()])
+    except (OSError, ValueError):
+        return []
 
 
 def salvar_tarefas(tarefas):
     with TRAVA:
-        with open(ARQUIVO_TAREFAS + ".novo", "w", encoding="utf-8") as arquivo:
-            arquivo.write("".join(tarefa + "\n" for tarefa in tarefas))
-        os.replace(ARQUIVO_TAREFAS + ".novo", ARQUIVO_TAREFAS)
+        gravar(ARQUIVO_TAREFAS, "".join(tarefa + "\n" for tarefa in tarefas))
 
 
 def anotar_tarefa(texto):
@@ -1595,17 +1617,15 @@ def entender_horario(pedido, agora, alarme=False):
 
 def ler_lembretes():
     try:
-        with TRAVA, open(ARQUIVO_LEMBRETES, encoding="utf-8") as arquivo:
-            return json.load(arquivo)
+        with TRAVA:
+            return ler_gravado(ARQUIVO_LEMBRETES, json.loads)
     except (OSError, ValueError):
         return []
 
 
 def salvar_lembretes(lembretes):
     with TRAVA:
-        with open(ARQUIVO_LEMBRETES + ".novo", "w", encoding="utf-8") as arquivo:
-            json.dump(lembretes, arquivo, ensure_ascii=False, indent=1)
-        os.replace(ARQUIVO_LEMBRETES + ".novo", ARQUIVO_LEMBRETES)
+        gravar(ARQUIVO_LEMBRETES, json.dumps(lembretes, ensure_ascii=False, indent=1))
 
 
 def dizer_quando(quando, agora):
@@ -1728,8 +1748,8 @@ ultimo_bom_dia = None   # só uma vez por dia
 
 def ler_ajustes():
     try:
-        with TRAVA, open(ARQUIVO_AJUSTES, encoding="utf-8") as arquivo:
-            dados = json.load(arquivo)
+        with TRAVA:
+            dados = ler_gravado(ARQUIVO_AJUSTES, json.loads)
             return dados if isinstance(dados, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1738,9 +1758,7 @@ def ler_ajustes():
 def salvar_ajuste(nome, valor):
     ajustes = {**ler_ajustes(), nome: valor}
     with TRAVA:
-        with open(ARQUIVO_AJUSTES + ".novo", "w", encoding="utf-8") as arquivo:
-            json.dump(ajustes, arquivo, ensure_ascii=False, indent=1)
-        os.replace(ARQUIVO_AJUSTES + ".novo", ARQUIVO_AJUSTES)
+        gravar(ARQUIVO_AJUSTES, json.dumps(ajustes, ensure_ascii=False, indent=1))
 
 
 def dar_bom_dia():
@@ -2116,17 +2134,14 @@ def tem_chave():
 
 def ler_historico():
     try:
-        with open(ARQUIVO_HISTORICO, encoding="utf-8") as arquivo:
-            dados = json.load(arquivo)
+        dados = ler_gravado(ARQUIVO_HISTORICO, json.loads)
         return [item for item in dados if isinstance(item, dict) and {"quando", "pergunta", "texto", "resumo"} <= set(item)]
     except (OSError, ValueError, TypeError):
         return []
 
 
 def salvar_historico(lista):
-    with open(ARQUIVO_HISTORICO + ".novo", "w", encoding="utf-8") as arquivo:
-        json.dump(lista[-50:], arquivo, ensure_ascii=False, indent=1)
-    os.replace(ARQUIVO_HISTORICO + ".novo", ARQUIVO_HISTORICO)
+    gravar(ARQUIVO_HISTORICO, json.dumps(lista[-50:], ensure_ascii=False, indent=1))
 
 
 class Pesquisador:
@@ -2567,7 +2582,7 @@ def comando_de_conversa(comando):
         return False
     tratamento = novo
     try:
-        with open(ARQUIVO_TRATAMENTO, "w", encoding="utf-8") as arquivo:
+        with open(ARQUIVO_TRATAMENTO, "w", encoding="utf-8") as arquivo:  # se estragar, ele volta a "senhor"
             arquivo.write(novo)
     except OSError:
         print("(Não consegui guardar isso; vale só até fechar o Jarvis.)")
@@ -3160,9 +3175,8 @@ def permissao_spotify(escopo, motivo):
     """Confere a permissão; se faltar, pede no navegador uma vez por abertura."""
     global pediu_curtir
     token_spotify()
-    with open(ARQUIVO_TOKEN, encoding="utf-8") as arquivo:
-        if escopo in json.load(arquivo).get("scope", "").split():
-            return True
+    if escopo in ler_gravado(ARQUIVO_TOKEN, json.loads).get("scope", "").split():
+        return True
     if pediu_curtir:
         return False
     pediu_curtir = True
@@ -3285,17 +3299,15 @@ modo_ligado = False    # acabou de ligar um: o som agora é da música ou do jog
 
 def ler_modos():
     try:
-        with TRAVA, open(ARQUIVO_MODOS, encoding="utf-8") as arquivo:
-            return {chave: modo for chave, modo in json.load(arquivo).items() if isinstance(modo.get("abre"), list)}
+        with TRAVA:
+            return {chave: modo for chave, modo in ler_gravado(ARQUIVO_MODOS, json.loads).items() if isinstance(modo.get("abre"), list)}
     except (OSError, ValueError, AttributeError):
         return {}
 
 
 def salvar_modos(modos):
     with TRAVA:
-        with open(ARQUIVO_MODOS + ".novo", "w", encoding="utf-8") as arquivo:
-            json.dump(modos, arquivo, ensure_ascii=False, indent=1)
-        os.replace(ARQUIVO_MODOS + ".novo", ARQUIVO_MODOS)
+        gravar(ARQUIVO_MODOS, json.dumps(modos, ensure_ascii=False, indent=1))
 
 
 def chave_do_modo(nome):
@@ -3761,17 +3773,15 @@ apagar_tudo_ate = 0  # até quando vale o "sim" para apagar todas
 
 def ler_memorias():
     try:
-        with TRAVA, open(ARQUIVO_MEMORIAS, encoding="utf-8") as arquivo:
-            return [item for item in json.load(arquivo) if isinstance(item, dict) and item.get("texto")]
+        with TRAVA:
+            return [item for item in ler_gravado(ARQUIVO_MEMORIAS, json.loads) if isinstance(item, dict) and item.get("texto")]
     except (OSError, ValueError):
         return []
 
 
 def salvar_memorias(lista):
     with TRAVA:
-        with open(ARQUIVO_MEMORIAS + ".novo", "w", encoding="utf-8") as arquivo:
-            json.dump(lista, arquivo, ensure_ascii=False, indent=1)
-        os.replace(ARQUIVO_MEMORIAS + ".novo", ARQUIVO_MEMORIAS)
+        gravar(ARQUIVO_MEMORIAS, json.dumps(lista, ensure_ascii=False, indent=1))
 
 
 def palavras_fortes(texto):
