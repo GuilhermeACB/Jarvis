@@ -385,7 +385,8 @@ PEDIDO_CLIMA = (r"\b(?:clima|temperatura|previsão|chover|chuva|chovendo)\b|\b(?
 ARQUIVO_TAREFAS = os.path.join(PASTA, "tarefas.txt")
 NUMEROS = {"um": 1, "uma": 1, "primeira": 1, "dois": 2, "duas": 2, "segunda": 2, "três": 3, "terceira": 3,
            "quatro": 4, "quarta": 4, "cinco": 5, "quinta": 5}
-ANOTAR = r"\b(?:anot(?:a|ar|e)|adicion(?:a|ar|e))\b(?: aí)?(?: (?:a |uma )?tarefa)?[:,]? (.+)"
+# O reconhecimento de voz às vezes escreve "a nota" no lugar de "anota"
+ANOTAR = r"(?:^(?:a )?nota\b|\b(?:anot(?:a|ar|e)|adicion(?:a|ar|e))\b)(?: aí)?(?: (?:a |uma )?tarefa)?[:,]? (.+)"
 CONCLUIR = (r"\b(?:conclu(?:ir|i|í|a)|terminei|risc(?:a|ar|que)|(?:remov(?:e|er|a)|apag(?:a|ar|ue)) (?:a )?tarefa)\b"
             r"(?: (?:a |de )?tarefa)?(?: (?:a|o|de|número))? (.+)")
 
@@ -448,7 +449,7 @@ QUANTIDADES = {**NUMEROS, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
 QUANTIDADE = r"(\d+|" + "|".join(QUANTIDADES) + ")"
 LEMBRAR = (r"(?:por favor,? )?(?:me )?(?:lembr(?:a|e|ar)\b(?:[- ]me\b)?|(?P<alarme>acord(?:a|e|ar)\b(?:[- ]me\b)?)"
            r"|(?:(?:cri(?:a|e|ar)|coloc(?:a|ar)|coloque|bot(?:a|ar)|p[oõ]e|faz|marc(?:a|ar))(?: um| o)? )?"
-           r"(?:lembrete|(?P<timer>timer|temporizador|alarme|despertador))\b)\s*(?P<pedido>.*)")
+           r"(?:lembrete\b|(?P<timer>timer|temporizador|alarme|despertador))\b)\s*(?P<pedido>.*)")
 
 
 def quantidade(texto):
@@ -518,6 +519,12 @@ def dizer_quando(quando, agora):
     return {0: "", 1: "amanhã "}.get(dias, f"dia {quando:%d/%m} ") + f"às {quando:%H:%M}"
 
 
+def tipo_lembrete(palavra):
+    if palavra.startswith(("timer", "temporizador")):
+        return "timer"
+    return "alarme" if palavra.startswith(("alarme", "despertador", "acord")) else "lembrete"
+
+
 def criar_lembrete(achado):
     agora = datetime.datetime.now()
     quando, texto = entender_horario(achado["pedido"], agora)
@@ -527,7 +534,8 @@ def criar_lembrete(achado):
     texto = texto or ("Tempo esgotado" if achado["timer"] in ("timer", "temporizador")
                       else "Hora do alarme" if achado["timer"] or achado["alarme"] else "Lembrete")
     texto = texto[0].upper() + texto[1:]
-    salvar_lembretes(ler_lembretes() + [{"quando": quando.timestamp(), "texto": texto}])
+    salvar_lembretes(ler_lembretes() + [{"quando": quando.timestamp(), "texto": texto,
+                                           "tipo": tipo_lembrete(achado["timer"] or achado["alarme"] or "")}])
     falta = (quando - agora).total_seconds()
     if falta < 60:
         falar(f"Certo. Aviso em {round(falta)} segundos: {texto}.")
@@ -546,17 +554,16 @@ def falar_lembretes():
         for item in lembretes[:3]) + ".")
 
 
-def cancelar_lembretes(todos):
-    lembretes = ler_lembretes()
-    if not lembretes:
-        falar("Você não tem lembretes.")
-    elif todos:
-        salvar_lembretes([])
-        falar("Lembretes cancelados.")
-    else:
-        ultimo = lembretes.pop()
-        salvar_lembretes(lembretes)
-        falar(f"Cancelado: {ultimo['texto']}.")
+def cancelar_lembretes(todos, palavra):
+    """Cancela o último criado daquele tipo, ou todos os daquele tipo."""
+    tipo, lembretes = tipo_lembrete(palavra), ler_lembretes()
+    achados = [item for item in lembretes if item.get("tipo", "lembrete") == tipo]
+    if not achados:
+        falar(f"Você não tem nenhum {tipo}.")
+        return
+    sai = achados if todos else achados[-1:]
+    salvar_lembretes([item for item in lembretes if item not in sai])
+    falar(f"Cancelado: {', '.join(item['texto'] for item in sai[:3])}.")
 
 
 def avisar_lembretes():
@@ -656,12 +663,12 @@ def executar(comando):
     lembrar = None if respondendo else re.match(LEMBRAR, comando)
     cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
 
-    if cancelar:
-        cancelar_lembretes(todos=cancelar[1].endswith("s") or "todos" in comando)
-    elif re.search(r"\bmeus lembretes\b|\b(?:quais|ver|lista\w*|mostr\w+)\b.*\blembretes\b", comando):
-        falar_lembretes()
-    elif lembrar:
+    if lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
         criar_lembrete(lembrar)
+    elif cancelar:
+        cancelar_lembretes("todos" in comando or cancelar[1].endswith("s"), cancelar[1])
+    elif re.search(r"^lembretes$|\bmeus lembretes\b|\b(?:quais|ver|lista\w*|mostr\w+)\b.*\blembretes\b", comando):
+        falar_lembretes()
     elif re.search(r"\bvolume\b|\bmudo\b|\b(?:aument\w*|abaix\w*|diminu\w*) o som\b", comando) and not re.search(r"\bto(?:c|qu)", comando):
         mudar_volume(comando)
     elif re.search(r"\b(?:próxima|pul(?:a|ar|e)) (?:a |essa |esta )?(?:música|faixa)\b|^(?:próxima|pula|pular)$", comando):
@@ -673,7 +680,7 @@ def executar(comando):
         print("\n".join(AJUDA))
         falar("Estes são alguns comandos, senhor.", na_barra=False)
     elif anotar:  # antes das pesquisas: "anota pesquisar preço" é tarefa, não pesquisa
-        anotar_tarefa(anotar.group(1).strip())
+        anotar_tarefa(re.sub(r"^e ", "", anotar.group(1).strip()))
     elif concluir:
         concluir_tarefa(concluir.group(1).strip(" .,"))
     elif respondendo and re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá)", comando):
@@ -807,8 +814,9 @@ class Bandeja:
             win32gui.RegisterClass(classe)
             self.hwnd = win32gui.CreateWindow(self.CLASSE, self.CLASSE, 0, 0, 0, 0, 0, 0, 0,
                                               classe.hInstance, None)
-            self.imagem = win32gui.LoadImage(0, self.icone, win32con.IMAGE_ICON, 0, 0,
-                                             win32con.LR_LOADFROMFILE | win32con.LR_DEFAULTSIZE)
+            self.imagem = win32gui.LoadImage(0, self.icone, win32con.IMAGE_ICON,
+                                             win32api.GetSystemMetrics(win32con.SM_CXSMICON),
+                                             win32api.GetSystemMetrics(win32con.SM_CYSMICON), win32con.LR_LOADFROMFILE)
             self.mostrar_icone()
         except Exception as erro:
             print(f"(ícone perto do relógio indisponível: {erro})")
@@ -1159,7 +1167,9 @@ class Janela:
                   font=("Segoe UI", 10, "bold"), padx=14).pack(side="left", padx=(8, 0), fill="y")
         self.entrada.focus_set()
 
-        icone = criar_icone()
+        icone = os.path.join(PASTA, "jarvis.ico")
+        if not os.path.exists(icone):
+            icone = criar_icone()
         self.raiz.iconbitmap(icone)
         self.bandeja = Bandeja(self, icone)
         self.barra = Barra(self.raiz, self.mostrar)

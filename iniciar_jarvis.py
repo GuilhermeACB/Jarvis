@@ -1,5 +1,5 @@
 # Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py no GitHub e abre o Jarvis.
-# Gerar: py -3.12 -m PyInstaller --onefile --name Jarvis iniciar_jarvis.py
+# Gerar: py -3.12 -m PyInstaller --onefile --icon jarvis.ico --name Jarvis iniciar_jarvis.py
 
 import os
 import shutil
