@@ -30,6 +30,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 import winsound
 import xml.etree.ElementTree
@@ -130,6 +131,156 @@ def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False):
     falar_neural(texto, tom, pessoal)
 
 
+# ---------- Som dos outros programas ----------
+ARQUIVO_SOM = os.path.join(PASTA, "som.json")  # volumes a devolver, mesmo se o Jarvis fechar no meio
+ABAIXAR_PARA = 0.2      # fica com 20% do volume que estava
+tecla_chamou = threading.Event()  # Ctrl + Alt + J
+
+
+class Com:
+    """Um objeto do Windows, chamado pelo número da função. Evita instalar mais uma biblioteca."""
+    def __init__(self, ponteiro):
+        self.ponteiro = ponteiro
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.chamar(2)  # Release
+
+    def chamar(self, numero, *dados, tipos=None):
+        tabela = ctypes.cast(self.ponteiro, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        tipos = tipos or [type(item) if isinstance(item, ctypes._SimpleCData) else ctypes.c_void_p for item in dados]
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *tipos)(tabela[numero])(self.ponteiro, *dados)
+
+    def pegar(self, numero, *dados):
+        """Chama uma função que devolve outro objeto no último parâmetro."""
+        saida = ctypes.c_void_p()
+        if self.chamar(numero, *dados, ctypes.byref(saida)) != 0 or not saida.value:
+            raise OSError("som indisponível")
+        return Com(saida)
+
+    def como(self, codigo):
+        return self.pegar(0, guid(codigo))
+
+
+def guid(codigo):
+    return ctypes.create_string_buffer(uuid.UUID(codigo).bytes_le, 16)
+
+
+def sessoes_de_som(usar):
+    """Chama usar(identificação, tocando agora, controle do volume) para cada programa com som, menos o Jarvis."""
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    saida = ctypes.c_void_p()
+    if ctypes.windll.ole32.CoCreateInstance(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 1,
+                                            guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(saida)) != 0:
+        return
+    with Com(saida) as lista, lista.pegar(3, ctypes.c_int(0), ctypes.c_uint(1)) as aparelhos:
+        quantos = ctypes.c_uint()
+        aparelhos.chamar(3, ctypes.byref(quantos))
+        for i in range(quantos.value):  # caixa de som, fone...
+            try:
+                with aparelhos.pegar(4, ctypes.c_uint(i)) as aparelho, \
+                        aparelho.pegar(3, guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), ctypes.c_uint(1), None) as gerente, \
+                        gerente.pegar(5) as sessoes:
+                    total = ctypes.c_int()
+                    sessoes.chamar(3, ctypes.byref(total))
+                    for n in range(total.value):
+                        with sessoes.pegar(4, ctypes.c_int(n)) as sessao, \
+                                sessao.como("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d") as controle, \
+                                sessao.como("87CE5498-68D6-44E5-9215-6DA47EF883D8") as volume:
+                            processo, estado, nome = ctypes.c_uint(), ctypes.c_int(), ctypes.c_void_p()
+                            controle.chamar(14, ctypes.byref(processo))
+                            controle.chamar(3, ctypes.byref(estado))
+                            if processo.value in (0, os.getpid()) or controle.chamar(12, ctypes.byref(nome)) != 0:
+                                continue
+                            identificacao = ctypes.wstring_at(nome.value)
+                            ctypes.windll.ole32.CoTaskMemFree(nome)
+                            usar(identificacao, estado.value == 1, volume)
+            except OSError:
+                continue
+
+
+def volume_de(controle):
+    valor = ctypes.c_float()
+    controle.chamar(4, ctypes.byref(valor))
+    return valor.value
+
+
+def por_volume(controle, valor):
+    controle.chamar(3, ctypes.c_float(valor), None, tipos=[ctypes.c_float, ctypes.c_void_p])
+
+
+class Som:
+    """Abaixa os outros programas enquanto o Jarvis escuta e responde; depois devolve o volume de cada um."""
+    def __init__(self):
+        self.trava, self.baixos, self.desde, self.tentou = threading.RLock(), {}, 0, 0
+        try:
+            with open(ARQUIVO_SOM, encoding="utf-8") as arquivo:  # o Jarvis fechou com o som baixo
+                self.baixos = {nome: (float(de), float(para)) for nome, (de, para) in json.load(arquivo).items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        self.abaixado = bool(self.baixos)
+
+    def guardar(self):
+        try:
+            if self.baixos:
+                with open(ARQUIVO_SOM, "w", encoding="utf-8") as arquivo:
+                    json.dump(self.baixos, arquivo)
+            elif os.path.exists(ARQUIVO_SOM):
+                os.remove(ARQUIVO_SOM)
+        except OSError:
+            pass
+
+    def abaixar(self):
+        """Devolve True se abaixou alguma coisa agora."""
+        with self.trava:
+            self.desde, feitos = time.time(), []
+
+            def ver(nome, tocando, controle):
+                agora = volume_de(controle)
+                if not tocando or agora < 0.05:
+                    return
+                if nome in self.baixos and abs(agora - self.baixos[nome][1]) < 0.02:
+                    return  # este já está baixo
+                self.baixos[nome] = agora, agora * ABAIXAR_PARA
+                feitos.append((nome, controle))
+                self.guardar()  # antes de mexer: se o Jarvis fechar agora, dá para devolver
+                por_volume(controle, agora * ABAIXAR_PARA)
+            try:
+                sessoes_de_som(ver)
+            except Exception as erro:
+                print(f"(Não consegui abaixar o som: {erro})")
+            self.abaixado = self.abaixado or bool(feitos)
+            return bool(feitos)
+
+    def devolver(self):
+        """Devolve True se acabou de devolver. Programa que fechou com o som baixo é devolvido quando reabrir."""
+        with self.trava:
+            if not self.baixos or (not self.abaixado and time.time() - self.tentou < 5):
+                return False
+            self.tentou, feitos = time.time(), set()
+
+            def ver(nome, tocando, controle):
+                if nome in self.baixos:
+                    de, para = self.baixos[nome]
+                    if abs(volume_de(controle) - para) < 0.02:  # se a pessoa mexeu no volume, vale o dela
+                        por_volume(controle, de)
+                    feitos.add(nome)
+            try:
+                sessoes_de_som(ver)
+            except Exception:
+                return False
+            for nome in feitos:
+                del self.baixos[nome]
+            self.guardar()
+            voltou, self.abaixado = self.abaixado, False
+            return voltou
+
+
+som = Som()
+
+
 class Escuta:
     """Grava o microfone sem parar, para nada se perder enquanto a frase anterior é reconhecida.
     Com "gravar" devolvendo False (microfone desligado ou Jarvis falando), o som é jogado fora."""
@@ -184,6 +335,19 @@ class Escuta:
         with self.aviso:
             self.fila.clear()
             self.lidos.clear()
+
+    def abaixou(self):
+        """A música baixou: o volume ao redor é outro. Guarda o de antes para quando ela voltar."""
+        with self.aviso:
+            self.niveis_altos = list(self.niveis)
+            self.niveis.clear()
+
+    def voltou(self):
+        with self.aviso:
+            if getattr(self, "niveis_altos", None):
+                self.niveis.clear()
+                self.niveis.extend(self.niveis_altos)
+                self.niveis_altos = None
 
     def devolver(self):
         """Nada foi dito ainda: o finzinho do que já foi lido volta para a próxima escuta."""
@@ -297,6 +461,8 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
                 if resto is not None or (atento and texto):
                     if not chamado or not mostrado:
                         aquecer()
+                        if som.abaixar():
+                            escuta.abaixou()
                         escuta.ceder = None  # está falando com o Jarvis: a resposta anterior espera
                     chamado = mostrado = True
                     ditar(arrumar(resto if resto is not None else texto).rstrip("?"))
@@ -1276,7 +1442,7 @@ def mudar_volume(comando):
     falar("Volume ajustado.")
 
 
-AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
+AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
@@ -1990,6 +2156,7 @@ def fechar_ou_minimizar(acao, nome):
         falar(f"Minimizando {certo}")
         return
     falar(f"Fechando {certo}")
+    som.devolver()  # senão o programa fecharia com o volume baixo e abriria assim
     for janela in janelas:  # o mesmo que clicar no X: o programa ainda pode perguntar se quer salvar
         try:
             win32gui.PostMessage(janela, win32con.WM_CLOSE, 0, 0)
@@ -2427,6 +2594,7 @@ class Bandeja:
     CLASSE = "JarvisBandeja"
     AVISO = win32con.WM_USER + 20
     ABRIR, MICROFONE, SAIR = 1, 2, 3
+    TECLA = 1  # Ctrl + Alt + J
 
     def __init__(self, janela, icone):
         self.janela = janela
@@ -2447,6 +2615,7 @@ class Bandeja:
                 self.AVISO: self.clique,
                 win32con.WM_COMMAND: self.menu,
                 win32con.WM_CLOSE: self.fechar,
+                win32con.WM_HOTKEY: self.chamou,
                 # O Windows avisa quando a barra de tarefas reinicia e perde os ícones
                 win32gui.RegisterWindowMessage("TaskbarCreated"): self.mostrar_icone,
             }
@@ -2457,6 +2626,10 @@ class Bandeja:
                                              win32api.GetSystemMetrics(win32con.SM_CXSMICON),
                                              win32api.GetSystemMetrics(win32con.SM_CYSMICON), win32con.LR_LOADFROMFILE)
             self.mostrar_icone()
+            # 0x4000: segurar a tecla não repete
+            if not ctypes.windll.user32.RegisterHotKey(ctypes.c_void_p(self.hwnd), self.TECLA,
+                                                       win32con.MOD_CONTROL | win32con.MOD_ALT | 0x4000, ord("J")):
+                print("(Ctrl + Alt + J já está em uso por outro programa.)")
         except Exception as erro:
             print(f"(ícone perto do relógio indisponível: {erro})")
             self.pronta.set()
@@ -2475,6 +2648,14 @@ class Bandeja:
                 break
             except win32gui.error:
                 pass
+        return 0
+
+    def chamou(self, *_):
+        """Ctrl + Alt + J: o mesmo que dizer "Jarvis", para quando o som está alto demais."""
+        parar_alarme()
+        if locutor:
+            locutor.parar()
+        tecla_chamou.set()
         return 0
 
     def avisar(self, texto):
@@ -3846,6 +4027,11 @@ def trabalhar(janela):
                 comando = janela.fila_comandos.get_nowait()
             except queue.Empty:
                 if not (microfone and janela.ouvindo):
+                    som.devolver()
+                    if tecla_chamou.is_set():
+                        tecla_chamou.clear()
+                        falar("O microfone está desligado.")
+                        mostrar_barra("fim")
                     status(pesquisador.etapa or "Microfone desligado. Digite um comando.")
                     time.sleep(0.2)
                     continue
@@ -3854,9 +4040,26 @@ def trabalhar(janela):
                 if ate and not na_conversa:
                     ate = 0
                     mostrar_barra("fim")
+                if not na_conversa and not pesquisador.etapa and not (aguardando_musica and time.time() - som.desde < 15):
+                    if som.devolver():
+                        microfone.stream.voltou()
                 status(pesquisador.etapa or ("Pode continuar, estou ouvindo..." if na_conversa else "Ouvindo... diga \"Jarvis\""))
-                frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1,
-                              ceder=lambda: not pesquisador.prontas.empty(), atento="conversa" if na_conversa or alarme_tocando else False)
+                if tecla_chamou.is_set():
+                    tecla_chamou.clear()
+                    if som.abaixar():
+                        microfone.stream.abaixou()
+                    microfone.stream.esquecer()
+                    status("Pode falar...")
+                    mostrar_barra("ouvindo")
+                    frase = ouvir(reconhecedor, microfone, espera=5, atento=True)
+                    if not frase:
+                        mostrar_barra("fim")
+                        continue
+                    frase = "jarvis " + frase
+                else:
+                    frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1,
+                                  ceder=lambda: tecla_chamou.is_set() or not pesquisador.prontas.empty(),
+                                  atento="conversa" if na_conversa or alarme_tocando else False)
                 if not janela.ouvindo:
                     continue
                 chamado = re.search(NOME + "(.*)", frase)
@@ -3865,6 +4068,8 @@ def trabalhar(janela):
                 elif chamado:
                     comando = chamado.group(1)
                     falado = True
+                    if som.abaixar():
+                        microfone.stream.abaixou()
                     if not comando:  # pode ter sido só uma pausa depois do nome: espera um pouco antes de perguntar
                         status("Pode falar...")
                         mostrar_barra("ouvindo")
@@ -3918,6 +4123,7 @@ def trabalhar(janela):
         print(f"Erro: {erro}")
         status("Algo deu errado. Feche e abra o Jarvis.")
     finally:
+        som.devolver()
         if microfone:
             microfone.__exit__(None, None, None)
 
@@ -3954,6 +4160,7 @@ def main():
         if locutor:
             locutor.parar()
         pesquisador.parar()
+        som.devolver()
         janela.bandeja.encerrar()
         sys.stdout = saida
         console(True)
