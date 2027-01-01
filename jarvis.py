@@ -1448,6 +1448,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
          "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
+         "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
          "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
 
 
@@ -1935,6 +1936,10 @@ def comando_de_pesquisa(comando):
 # ---------- Abrir programas ----------
 ABRIR = re.compile(r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|jarvis) )*"
                    r"(abr(?:a|e|i|ir)|inici(?:a|ar|e)|execut(?:a|ar|e)|rod(?:a|ar|e)|jogar) (.+)")
+# "No momento eu estou pedindo para você abrir o app Steam, que é uma plataforma": só vale se achar o programa
+ABRIR_NO_MEIO = re.compile(r"^(?!.*\bnão\b).*\b(?:ped\w+|quero|queria|preciso|falei|mandei|favor|consegue|pode)\b.*?\b(abr(?:a|e|i|ir)) (.+?)(?: (?:que|porque|pois|mas|e você)\b.*)?$")
+ENTRAR = re.compile(r"^(?:(?:por favor|você|pode|eu|quero|agora|então|jarvis) )*(lig(?:a|ar|ue)(?: [oa])?|(?:entr(?:a|ar|e)|vai) n[oa]) (.+)")
+LOJAS = ("steam", "epic games", "ubisoft", "ea")  # estas abrem só de dizer o nome
 # Estes têm comando próprio no Jarvis
 TEM_COMANDO = (r"(?:(?:lista de |minhas )?tarefas|(?:meus )?lembretes|noticias|clima|tempo|previsao.*|historico.*|(?:meus? )?e ?mails?|gmail|"
                r"spotify|youtube|google|whats ?app|zap|.*\b(?:play ?lists?|musicas?)\b.*|(?:.* )?no (?:youtube|google|spotify))")
@@ -1942,6 +1947,10 @@ TEM_COMANDO = (r"(?:(?:lista de |minhas )?tarefas|(?:meus )?lembretes|noticias|c
 APELIDOS = ((r"\bgta\b", "grand theft auto"), (r"\b(?:cs go|csgo|cs)\b", "counter strike"), (r"\bcs2\b", "counter strike 2"),
             (r"\b(?:fifa|ea fc)\b", "ea sports fc"), (r"\b(?:v|cinco)\b", "5"), (r"\bdois\b", "2"), (r"\bjogo da epic\b", "epic games"),
             # O microfone costuma entender errado
+            (r"\b(?:e?stim|istim|estime|stime|i?steem|ste?en|istem|is tim|es tim)\b", "steam"),
+            (r"\b(?:e pic|epi[ck]?|epic[oa]?s?|ipic)(?: (?:games?|gueimes?|geims?))?\b", "epic games"),
+            (r"\b(?:ubi|iubi|yubi|u bi|obi|ob|ub) ?(?:soft|softe|sofit)\b|\b(?:u ?play|ubi)\b", "ubisoft"),
+            (r"^(?:e a|i a|iei|ie ei|i ei|ei ei|origin|ea (?:app|play|games?|desktop|launcher))$", "ea"),
             (r"\b(?:racing|rocket|rock|roket|roquete?|hocket|foguete) ?(?:league|lig|liga|ligue|legue)\b", "rocket league"))
 # Atalhos que não são o programa em si
 NAO_PROGRAMA = re.compile(r"\b(?:uninstall|desinstalar|website|documentation|manuals?|release notes|faqs?|ajuda do|support center|novidades|"
@@ -2009,11 +2018,18 @@ def achar_programa(nome, lista):
 
 def comando_de_abrir(comando):
     """"Abre o Rocket League". Só abre o que tem atalho no computador. Devolve False se não for com ele."""
-    achado = ABRIR.match(comando)
+    achado, certeza = ABRIR.match(comando), False
+    if not achado and not re.search(PERGUNTA, comando):
+        achado, certeza = ABRIR_NO_MEIO.match(comando) or ENTRAR.match(comando), True
+        so_nome = re.sub(r"^(?:(?:eu|falei|disse|é|o|a|não|jarvis) )+(?=\w)", "", comando.strip(" .,!?"))
+        if not achado and nome_falado(so_nome) in LOJAS:
+            achado = re.match(r"()(.+)", so_nome)
     if not achado:
         return False
     nome = re.sub(r"(?:[, ]+(?:pra mim|para mim|por favor|agora|aí|no (?:computador|pc)|jarvis))+$", "", achado[2]).strip(" .,!?")
-    nome = re.sub(r"^(?:(?:o|a|os|as|um|uma|meu|minha|aplicativo|app|programa|jogo|do|da|de) )+", "", nome)
+    nome = re.sub(r"^(?:(?:o|a|os|as|um|uma|meu|minha|aplicativo|app|programa|jogo|loja|plataforma|do|da|de|aí|agora|logo|pra mim|para mim|por favor) )+(?=\w)", "", nome)
+    if certeza and re.search(NAO_E_PROGRAMA, nome):
+        return False
     if re.fullmatch(TEM_COMANDO, sem_enfeite(nome)):
         return False
     try:
@@ -2028,7 +2044,7 @@ def comando_de_abrir(comando):
         print(f"Erro ao procurar programas: {erro}")
         return False
     if not all(abrir):
-        if not achado[1].startswith("abr") or re.search(r"\b(?:navegador|youtube|google|whats ?app|zap|spotify)\b", nome):
+        if certeza or not achado[1].startswith("abr") or re.search(r"\b(?:navegador|youtube|google|whats ?app|zap|spotify)\b", nome):
             return False
         falar(f"Não encontrei {nome} neste computador.")
         return True
@@ -2064,8 +2080,8 @@ desligamento = None   # {"acao", "quando", "avisou"}: marcado para depois
 
 
 def esquecer_confirmacao():
-    global esperando_sim
-    esperando_sim = None
+    global esperando_sim, montando_modo
+    esperando_sim = montando_modo = None
 
 
 def caminho_do_processo(janela):
@@ -2285,6 +2301,252 @@ def comando_do_computador(comando):
     return False
 
 
+# ---------- Modos: abrir várias coisas com uma frase ----------
+ARQUIVO_MODOS = os.path.join(PASTA, "modos.json")  # só neste computador
+SITES = {"youtube": "https://www.youtube.com", "whatsapp": "https://web.whatsapp.com", "google": "https://www.google.com"}
+_MODO = r"mo[dt]o (?:de |do |da )?(?P<nome>[^\W\d_]+(?: [^\W\d_]+)?)"
+_MODO_CURTO = r"mo[dt]o (?:de |do |da )?(?P<nome>[^\W\d_]+?)"
+_FIM = r"(?:[, ]+(?:por favor|agora|aí|já|jarvis|pra mim|para mim))*"
+_ITENS = r"[,:]? (?P<itens>(?:com|que|para|pra|abr\w+|toc\w+|toqu\w+|ele|vai|deve|tem) .+)"
+LIGAR_MODO = re.compile(CORTESIA + r"(?:(?:ativ|lig|inici|comec|começ|entr|abr|coloc|coloq|bot|execut|us|rod)\w* )?(?:(?:em|no|o|um|meu) )*" + _MODO[:-1] + "?)" + _FIM)
+CRIAR_MODO = re.compile(CORTESIA + r"(?:cri|mont|faz|faç|configur|defin|program|salv|guard|mud|troc|edit|alter)\w* (?:(?:o|um|meu|novo) )*" + _MODO_CURTO
+                        + "(?:" + _ITENS + ")?" + _FIM)
+DEFINIR_MODO = re.compile(r"(?:lembr\w+ )?" + CORTESIA[1:] + r"(?:(?:quando|se|sempre que) (?:eu |você )*(?:fal|diss|diz|ped|ouv)\w* )?(?:(?:no|o|para o|pro|um|meu) )*"
+                          + _MODO_CURTO + _ITENS)
+POR_NO_MODO = re.compile(CORTESIA + r"(?:adicion|acrescent|inclu|coloc|coloq|bot|põe|junt)\w* (?P<itens>.+?) (?:também )?(?:no|ao|em|para o|pro) (?:meu )?" + _MODO_CURTO + _FIM)
+TIRAR_DO_MODO = re.compile(CORTESIA + r"(?:tir|remov|apag|exclu)\w* (?P<itens>.+?) (?:do|no) (?:meu )?" + _MODO_CURTO + _FIM)
+APAGAR_MODO = re.compile(CORTESIA + r"(?:apag|exclu|delet|remov|tir|esquec)\w* (?:(?:o|meu) )*" + _MODO_CURTO + _FIM)
+SAIR_DO_MODO = re.compile(CORTESIA + r"(?:fech|deslig|encerr|sa[ií]|par|desativ)\w* (?:(?:o|do|de|com) )*" + _MODO_CURTO + _FIM)
+VER_MODO = re.compile(r"(?:me )?(?:(?:diz|diga|fala|mostra) )?(?:o que|quais).*\b" + _MODO_CURTO + r"(?: (?:abre|faz|tem|toca))?")
+VER_MODOS = re.compile(r"(?:(?:quais|me|mostra\w*|lista|ver|são|os|de|que|eu|tenho|meus|diz|fala) )*modos(?: (?:que )?(?:eu )?(?:tenho|existem))?")
+INICIO_DO_ITEM = (r"^(?:(?:com|que|para|pra|ele|ela|vai|deve|tem|abr\w+|e|também|eu|quero|queria|você|me|aí|o|a|os|as|um|uma|meu|minha|"
+              r"aplicativo|app|programa|jogo|loja|do|da|de) )+(?=\w)")
+montando_modo = None   # (nome, até quando espera a resposta)
+modo_ligado = False    # acabou de ligar um: o som agora é da música ou do jogo
+
+
+def ler_modos():
+    try:
+        with TRAVA, open(ARQUIVO_MODOS, encoding="utf-8") as arquivo:
+            return {chave: modo for chave, modo in json.load(arquivo).items() if isinstance(modo.get("abre"), list)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def salvar_modos(modos):
+    with TRAVA:
+        with open(ARQUIVO_MODOS + ".novo", "w", encoding="utf-8") as arquivo:
+            json.dump(modos, arquivo, ensure_ascii=False, indent=1)
+        os.replace(ARQUIVO_MODOS + ".novo", ARQUIVO_MODOS)
+
+
+def chave_do_modo(nome):
+    """"jogo", "jogos" e "jogar" são o mesmo modo."""
+    return " ".join(re.sub(r"(?<=\w{3})(?:ando|ar|os|as|o|a|s)$", "", palavra) for palavra in sem_enfeite(nome).split())
+
+
+def juntar(nomes):
+    return " e ".join(filter(None, (", ".join(nomes[:-1]), nomes[-1]))) if nomes else ""
+
+
+def descrever_modo(modo):
+    partes = [f"abre {juntar(modo['abre'])}"] if modo["abre"] else []
+    if modo.get("som"):
+        partes.append(f"toca {'a playlist ' if modo['som'][0] == 'playlist' else ''}{modo['som'][1]}")
+    return " e ".join(partes)
+
+
+def achar_varios(texto, lista):
+    """"discord rocket league" -> os dois programas: na fala não vem vírgula. Vazio se sobrar palavra."""
+    def certo(nome):
+        item = achar_programa(nome, lista)
+        pedido = nome_falado(nome)
+        titulo = nome_falado(item[0]) if item else ""
+        if item and (set(pedido.split()) <= set(titulo.split()) or pedido.replace(" ", "") == titulo.replace(" ", "")):
+            return re.sub(r"[™®©]", "", item[0]).strip()
+        return next((site for site in ("YouTube", "WhatsApp", "Google") if site.lower() == pedido.replace(" ", "")), None)
+
+    if inteiro := certo(texto):
+        return [inteiro]
+    palavras, achados = texto.split(), []
+    while palavras:
+        for tamanho in range(len(palavras), 0, -1):
+            item = certo(" ".join(palavras[:tamanho]))
+            if item:
+                achados.append(item)
+                palavras = palavras[tamanho:]
+                while palavras and palavras[0] in ("o", "a", "e", "os", "as", "meu", "minha"):
+                    palavras.pop(0)
+                break
+        else:
+            parecido = achar_programa(texto, lista)
+            return [re.sub(r"[™®©]", "", parecido[0]).strip()] if parecido else []
+    return achados
+
+
+def ler_itens(texto):
+    """"o Discord, a Steam e a playlist treino" -> (programas, som, o que não achou)."""
+    texto = re.sub(r"(?:[, ]+(?:por favor|pra mim|para mim|jarvis|também|só isso|tá|ok))+$", "", texto).strip(" .,!?")
+    lista, abre, som_dele, faltou, veio_som = programas(), [], None, [], False
+    for parte in re.split(r"\s*[,;]\s*|\s+(?:(?:e|mais|também|depois)\s+)+", texto):
+        if not parte:
+            continue
+        musica = None
+        if re.search(PLAYLIST, parte):
+            antes = re.split(PLAYLIST, parte, maxsplit=1)[0]
+            nome, minha = nome_da_playlist(parte)
+            if nome:
+                som_dele, veio_som = ["playlist", nome, minha], True
+            else:
+                faltou.append("a playlist, porque não ouvi o nome")
+            parte = re.sub(r"\b(?:to(?:c|qu)\w*|coloc\w+|bot\w+|põe)\b.*$", "", antes).strip()
+            parte = "" if re.fullmatch(r"(?:\w{1,5} ?)*", parte) and not achar_varios(re.sub(INICIO_DO_ITEM, "", parte + " ").strip() or "-", lista) else parte
+        elif musica := re.search(r"^(.*?)\b(?:to(?:c|qu)\w*|(?:coloc\w+|bot\w+|põe) (?:a |uma )?música)\s+(?:(?:a |uma )?música )?(.+)$", parte):
+            nome = re.sub(r" (?:no|do) spotify$", "", musica[2]).strip()
+            som_dele, veio_som, parte = ["musica", nome, False], True, musica[1].strip()
+        nome = re.sub(INICIO_DO_ITEM, "", parte).strip()
+        if not nome or re.fullmatch(INICIO_DO_ITEM[1:].replace(r"(?=\w)", ""), nome + " "):
+            continue
+        achados = achar_varios(nome, lista)
+        if achados:
+            abre += [item for item in achados if item not in abre]
+            veio_som = False
+        elif veio_som and not musica:
+            som_dele[1] += " e " + parte  # "playlist samba e pagode"
+        else:
+            faltou.append(nome)
+    return abre, som_dele, faltou
+
+
+def ligar_modo(modo):
+    global modo_ligado
+    modo_ligado = True
+    falar(f"Ligando o modo {modo['nome']}.")
+    lista, falhou = programas(), []
+    for titulo in modo["abre"]:
+        achado = achar_programa(titulo, lista)
+        caminho = achado[1] if achado else SITES.get(titulo.lower())
+        try:
+            if not caminho:
+                raise OSError("sem atalho")
+            os.startfile(caminho)
+        except OSError as erro:
+            print(f"Erro ao abrir {titulo}: {erro}")
+            falhou.append(titulo)
+    if falhou:
+        falar(f"Não consegui abrir {juntar(falhou)}.")
+    if modo.get("som"):
+        tipo, nome, minha = modo["som"]
+        tocar_playlist(nome, minha) if tipo == "playlist" else tocar_spotify(nome)
+
+
+def perguntar_do_modo(nome):
+    global montando_modo
+    falar(f"O que o modo {nome} deve abrir, senhor?")
+    montando_modo = nome, time.time() + 60  # conta a partir do fim da fala
+
+
+def comando_de_modo(comando):
+    """"Modo jogo" abre tudo que a pessoa escolheu. Devolve False se não for com ele."""
+    global montando_modo
+    comando = " ".join(comando.split()).strip(" .,!?")
+    esperava, montando_modo = montando_modo, None
+    if esperava and time.time() > esperava[1]:
+        esperava = None
+    if not esperava and not re.search(r"\bmo[dt]os?\b", comando):
+        return False
+    modos = ler_modos()
+
+    def conhecido(nome):
+        return modos.get(chave_do_modo(nome))
+
+    def guardar(nome, itens, somar=None):
+        abre, som_dele, faltou = ler_itens(itens)
+        aviso = f" Não encontrei {juntar(faltou)}." if faltou else ""
+        if not abre and not som_dele:
+            falar(f"{aviso.strip() or 'Não entendi.'} O modo {nome} não mudou." if somar else f"{aviso.strip() or 'Não entendi.'} Peça de novo com outro nome.")
+            return
+        if somar:
+            abre = somar["abre"] + [item for item in abre if item not in somar["abre"]]
+            som_dele = som_dele or somar.get("som")
+        novo = {"nome": somar["nome"] if somar else nome, "abre": abre, "som": som_dele}
+        modos[chave_do_modo(nome)] = novo
+        salvar_modos(modos)
+        falar(f"Pronto. O modo {novo['nome']} {descrever_modo(novo)}.{aviso}")
+
+    if VER_MODOS.fullmatch(comando):
+        if modos:
+            print("\n".join(f"Modo {modo['nome']}: {descrever_modo(modo)}" for modo in modos.values()))
+            falar(f"Você tem {len(modos)} modo{'s' if len(modos) > 1 else ''}: {juntar([modo['nome'] for modo in modos.values()])}. Os detalhes estão na janela.")
+        else:
+            falar("Você ainda não montou nenhum. Diga: cria o modo jogo.")
+        return True
+    achado = VER_MODO.fullmatch(comando)
+    if achado and conhecido(achado["nome"]):
+        modo = conhecido(achado["nome"])
+        falar(f"O modo {modo['nome']} {descrever_modo(modo)}.")
+        return True
+    if re.match(PERGUNTA, comando) and not re.match(r"quando (?:eu |você )*(?:fal|diss|diz|ped)", comando):
+        return False
+    if achado := APAGAR_MODO.fullmatch(comando):
+        modo = modos.pop(chave_do_modo(achado["nome"]), None)
+        if modo:
+            salvar_modos(modos)
+        falar(f"Apaguei o modo {modo['nome']}." if modo else f"Não existe o modo {achado['nome']}.")
+        return True
+    if (achado := SAIR_DO_MODO.fullmatch(comando)) and conhecido(achado["nome"]):
+        falar("Os modos só abrem as coisas. Para fechar, diga o nome do programa.")
+        return True
+    if (achado := CRIAR_MODO.fullmatch(comando)) or (achado := DEFINIR_MODO.fullmatch(comando)):
+        if achado["itens"]:
+            guardar(achado["nome"], achado["itens"])
+        else:
+            perguntar_do_modo(achado["nome"])
+        return True
+    if (achado := TIRAR_DO_MODO.fullmatch(comando)) and conhecido(achado["nome"]):
+        modo = conhecido(achado["nome"])
+        if re.search(PLAYLIST + r"|\bmúsica\b", achado["itens"]):
+            tirou, modo["som"] = bool(modo.get("som")), None
+        else:
+            fora = ler_itens(achado["itens"])[0]
+            tirou = any(item in modo["abre"] for item in fora)
+            modo["abre"] = [item for item in modo["abre"] if item not in fora]
+        if not tirou:
+            falar(f"Isso não está no modo {modo['nome']}.")
+        elif modo["abre"] or modo.get("som"):
+            salvar_modos(modos)
+            falar(f"Tirei. Agora o modo {modo['nome']} {descrever_modo(modo)}.")
+        else:
+            del modos[chave_do_modo(achado["nome"])]
+            salvar_modos(modos)
+            falar(f"Era a única coisa, então apaguei o modo {modo['nome']}.")
+        return True
+    if achado := POR_NO_MODO.fullmatch(comando):
+        guardar(achado["nome"], achado["itens"], conhecido(achado["nome"]))
+        return True
+    if achado := LIGAR_MODO.fullmatch(comando):
+        if modo := conhecido(achado["nome"]):
+            ligar_modo(modo)
+        elif comando.startswith("moto"):
+            return False
+        else:
+            perguntar_do_modo(achado["nome"])
+        return True
+    if esperava:
+        if re.match(r"(?:não|deixa|cancel\w+|nada|esquece)\b", comando):
+            falar("Certo, deixei como estava.")
+            return True
+        abre, som_dele, _ = ler_itens(comando)
+        if abre or som_dele:
+            guardar(esperava[0], comando)
+            return True
+        if not re.search(OUTRO_PEDIDO, comando) and len(comando.split()) <= 4:
+            falar(f"Não encontrei {comando}. Diga de novo, ou diga cancela.")
+            montando_modo = esperava[0], time.time() + 60
+            return True
+    return False
+
+
 # ---------- Memória ----------
 ARQUIVO_MEMORIAS = os.path.join(PASTA, "memorias.json")  # só neste computador
 MAX_MEMORIAS = 60
@@ -2440,10 +2702,10 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (comando_de_modo(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    elif not respondendo and (comando_de_modo(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
@@ -3347,7 +3609,8 @@ class Janela:
         return (("Voz do Jarvis", self.configurar_voz), ("Pesquisa inteligente", self.configurar), None,
                 ("Repetir a última fala", lambda: self.enviar("repete")),
                 ("Histórico de pesquisas", lambda: self.pedir("histórico")),
-                ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")))
+                ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")),
+                ("Meus modos", lambda: self.pedir("meus modos")))
 
     def opcoes_musica(self):
         return (("Escolher uma música...", self.escolher_musica), None,
@@ -4113,7 +4376,13 @@ def trabalhar(janela):
                     falar("Às ordens, senhor.")
                     conversando = False
                 else:
+                    global modo_ligado
                     ativo = executar(comando)
+                    if montando_modo:  # ele perguntou o que o modo abre: escuta a resposta sem precisar do nome
+                        conversando = falado
+                    elif modo_ligado:
+                        conversando = False
+                    modo_ligado = False
                 if not pesquisador.etapa:
                     mostrar_barra("fim")
                     if ativo and conversando and not aguardando_musica and pesquisador.prontas.empty():

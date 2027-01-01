@@ -20,5 +20,8 @@ tratamento.txt
 # O que o usuario pediu para lembrar
 memorias.json*
 
+# O que cada modo abre
+modos.json*
+
 # Volumes a devolver aos programas
 som.json
