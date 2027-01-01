@@ -2041,7 +2041,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
+         "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
@@ -2395,6 +2395,10 @@ class Pesquisador:
             mostrar()
 
 
+ECO = re.compile(r"(?:(?:por favor|você|pode|quero|agora|que|fala|fale|jarvis) )*(?:(?:tir|remov|deslig|desativ|lig|ativ|coloc|coloqu|bot|põe|deix|aument|diminu|abaix|reduz|volt|par)\w* )?"
+                 r"(?:(?:o|a|de|com|um|mais|menos|sem|do|na|pouco|pouquinho) )*(?:eco|efeito (?:da |de )?(?:garagem|voz|eco|filme)|voz de (?:garagem|filme))(?: (?:da|na|de|sua|tua|voz|garagem|aí|agora|por favor))*")
+
+
 def comando_de_voz(comando):
     """Trata os pedidos sobre a própria fala. Devolve False se não for com ela."""
     if not locutor:
@@ -2420,6 +2424,11 @@ def comando_de_voz(comando):
             locutor.repetir()
         else:
             falar("Ainda não disse nada para repetir.")
+    elif ECO.fullmatch(comando):
+        eco, tirar = locutor.config["eco"], re.search(r"\b(?:tir|remov|desl|desat|par|sem)\w*\b", comando)
+        menos = re.search(r"\b(?:menos|diminu\w*|abaix\w*|reduz\w*)\b", comando)
+        locutor.mudar(eco=0 if tirar else max(0.1, eco - 0.15) if menos else eco + 0.15 if eco and re.search(r"\b(?:mais|aument\w*)\b", comando) else eco or 0.6)
+        falar("Tirei o eco da voz." if tirar else "Assim está melhor?")
     elif achado := re.search(r"^fal[ae]r? (?:um pouco )?mais (devagar|lento|rápido|depressa|alto|baixo)$", comando):
         campo, passo = {"devagar": ("velocidade", -0.08), "lento": ("velocidade", -0.08), "rápido": ("velocidade", 0.08),
                         "depressa": ("velocidade", 0.08), "alto": ("volume", 0.15), "baixo": ("volume", -0.15)}[achado[1]]

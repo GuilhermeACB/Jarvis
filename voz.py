@@ -46,12 +46,13 @@ PADRAO = {
     "modelo_eleven": "eleven_flash_v2_5",
     "velocidade": 0.92,
     "volume": 1.0,
+    "eco": 0.6,                      # eco de garagem; 0 desliga
     "estabilidade": 0.60,
     "similaridade": 0.80,
     "estilo": 0.10,
     "iniciar_ligada": True,
 }
-LIMITES = {"velocidade": (0.7, 1.2), "volume": (0.0, 1.0), "estabilidade": (0.0, 1.0), "similaridade": (0.0, 1.0),
+LIMITES = {"velocidade": (0.7, 1.2), "volume": (0.0, 1.0), "eco": (0.0, 1.0), "estabilidade": (0.0, 1.0), "similaridade": (0.0, 1.0),
            "estilo": (0.0, 1.0)}
 # Ajuste de velocidade e estabilidade conforme o assunto
 TONS = {"normal": (0.0, 0.0), "alerta": (0.05, 0.10), "boa": (0.03, -0.08)}
@@ -637,6 +638,51 @@ def creditos_eleven(chave=None):
         return None
 
 
+class Garagem:
+    """Eco de garagem, aplicado na hora de tocar: as paredes devolvem a voz em tempos diferentes e o som vai sumindo.
+    "forca" vai de 0 (voz seca) a 1. O áudio guardado continua seco, então mudar a força não exige gerar de novo."""
+    PASSO = 120                                                    # amostras por vez; nenhum atraso pode ser menor
+    PAREDES = ((311, 0.50), (557, 0.38), (863, 0.28))              # primeiras batidas: 13, 23 e 36 ms
+    SALA = ((1021, 0.70), (1163, 0.67), (1303, 0.64), (1447, 0.61))  # o som que fica rodando, uns 0,8 segundo
+    DIFUSAO = (241, 0.55)                                          # espalha as batidas, para não soar metálico
+    CAUDA = 0.6                                                    # segundos de eco depois da última palavra
+
+    def __init__(self, forca):
+        self.forca = forca
+        self.entrada = bytes(2 * 900)
+        self.voltas = [bytes(2 * (atraso + 1)) for atraso, _ in self.SALA]
+        self.difusa_x = self.difusa_y = bytes(2 * self.DIFUSAO[0])
+
+    def passar(self, pcm):
+        return b"".join(self.passo(pcm[i:i + self.PASSO * 2]) for i in range(0, len(pcm), self.PASSO * 2))
+
+    def passo(self, seco):
+        import audioop
+        n = len(seco)
+        antes = lambda memoria, atraso: memoria[len(memoria) - atraso * 2:][:n]
+        molhado = bytes(n)
+        for atraso, ganho in self.PAREDES:
+            molhado = audioop.add(molhado, audioop.mul(antes(self.entrada, atraso), 2, ganho * 0.6), 2)
+        baixo, soma = audioop.mul(seco, 2, 0.35), bytes(n)
+        for i, (atraso, ganho) in enumerate(self.SALA):
+            volta = self.voltas[i]
+            # a média de duas amostras vizinhas tira o agudo a cada volta, como concreto faz
+            abafado = audioop.add(audioop.mul(antes(volta, atraso), 2, ganho / 2), audioop.mul(antes(volta, atraso + 1), 2, ganho / 2), 2)
+            nova = audioop.add(baixo, abafado, 2)
+            self.voltas[i] = (volta + nova)[-2 * (atraso + 1):]
+            soma = audioop.add(soma, audioop.mul(nova, 2, 0.5), 2)
+        atraso, g = self.DIFUSAO
+        espalhado = audioop.add(audioop.add(audioop.mul(soma, 2, -g), self.difusa_x[:n], 2), audioop.mul(self.difusa_y[:n], 2, g), 2)
+        self.difusa_x, self.difusa_y = (self.difusa_x + soma)[-2 * atraso:], (self.difusa_y + espalhado)[-2 * atraso:]
+        molhado = audioop.add(molhado, espalhado, 2)
+        self.entrada = (self.entrada + seco)[-2 * 900:]
+        return audioop.add(audioop.mul(seco, 2, 1 - 0.3 * self.forca), audioop.mul(molhado, 2, self.forca), 2)
+
+    def resto(self):
+        """O eco que sobra depois que a fala acaba."""
+        return self.passar(bytes(2 * int(TAXA * self.CAUDA)))
+
+
 # ---------- O locutor ----------
 class Locutor:
     def __init__(self, avisar=print, frases_fixas=()):
@@ -709,8 +755,8 @@ class Locutor:
 
     @staticmethod
     def igual(texto, tom, config, vez):
-        """O que precisa bater para um áudio adiantado servir. O volume é aplicado só ao tocar."""
-        return texto, tom, vez, {**config, "volume": 0}
+        """O que precisa bater para um áudio adiantado servir. O volume e o eco são aplicados só ao tocar."""
+        return texto, tom, vez, {**config, "volume": 0, "eco": 0}
 
     def ja_preparada(self, texto):
         pronta = self.adiantada
@@ -847,6 +893,10 @@ class Locutor:
         else:
             threading.Thread(target=self.gerar, args=(texto, tom, minha, config, fila, fim), daemon=True).start()
         saida, tocado, tamanho, primeiro, completo = None, [], 0, None, False
+        garagem = Garagem(config["eco"]) if config["eco"] > 0.01 else None
+        # No volume do usuário; o quadrado acompanha melhor o ouvido
+        no_volume = lambda pcm: pcm if (volume := (self.config if guardar else config)["volume"] ** 2) >= 0.999 else array.array(
+            "h", [int(x * volume) for x in array.array("h", pcm)]).tobytes()
         try:
             while minha == self.vez:
                 if self.pausada:
@@ -872,11 +922,13 @@ class Locutor:
                 tamanho += len(bloco)
                 amostras = array.array("h", bloco)
                 self.nivel = min(1.0, max(map(abs, amostras), default=0) / 20000)
-                # No volume do usuário; o quadrado acompanha melhor o ouvido
-                volume = self.config["volume"] ** 2 if guardar else config["volume"] ** 2
-                if volume < 0.999:
-                    amostras = array.array("h", [int(x * volume) for x in amostras])
-                saida.write(amostras.tobytes())
+                saida.write(no_volume(garagem.passar(bloco) if garagem else bloco))
+            if saida and completo and garagem:
+                resto = garagem.resto()
+                for i in range(0, len(resto), BLOCO * 2):
+                    if minha != self.vez:
+                        break
+                    saida.write(no_volume(resto[i:i + BLOCO * 2]))
             if saida and completo:
                 saida.stop_stream()  # espera o final sair na caixa de som
         except OSError as erro:
