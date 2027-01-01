@@ -148,9 +148,18 @@ teriam feito juntos nem lembranças que não estão na conversa. As suas respost
 # Nestes assuntos o palavrão sai de cena
 TRISTE = re.compile(r"\b(?:morreu|morreram|faleceu|falecimento|luto|enterro|velório|suicíd\w+|me matar|câncer|uti|internad[oa]|hospital|acidente|"
                     r"depress\w+|ansiedade|(?:está|tá|estou|tô|ficou) (?:muito )?(?:doente|mal|triste))\b", re.I)
+
+
+def desabafo(pergunta):
+    """É sobre a vida dele, e não uma pergunta: merece conversa, e não pesquisa."""
+    return bool(TRISTE.search(pergunta) and re.search(r"\b(?:eu|meus?|minhas?|estou|tô|fiquei|me)\b", pergunta, re.I)
+                and not re.search(r"\?|\b(?:o que|como|qual|quais|onde|quando|quem|por ?que|quanto)\b", pergunta, re.I))
+
+
 SERIO = """
 
-Lembrete final sobre o tom: o assunto é triste ou sério. Nenhum palavrão, nenhuma piada. Fale como um amigo de verdade: curto, calmo e acolhedor."""
+Lembrete final sobre o tom: o assunto é triste ou sério. Nenhum palavrão, nenhuma piada. Fale como um amigo de verdade: curto, calmo e acolhedor.
+Se ele está desabafando, responda em uma ou duas frases, sem pesquisar e sem conselho que ele não pediu."""
 
 O_QUE_FAZ = """
 
@@ -781,7 +790,7 @@ def juntos(tarefas, limite):
 
 def adiantar(busca, pergunta):
     """Busca já, antes de a IA pedir: poupa uma ida e volta inteira."""
-    if busca.a_fundo or PAPO.search(pergunta) or len(pergunta) > 120 or not ADIANTAR.search(pergunta) or NAO_ADIANTAR.search(pergunta):
+    if busca.a_fundo or PAPO.search(pergunta) or desabafo(pergunta) or len(pergunta) > 120 or not ADIANTAR.search(pergunta) or NAO_ADIANTAR.search(pergunta):
         return []
     consulta = re.sub(r"^(?:pesquis|busc|procur)\w*(?: (?:sobre|por|na internet))*\s*", "", pergunta.strip(" ?!."), flags=re.I)
     pedidos = [("cotacao", {"moeda": codigo}) for nome, codigo in MOEDAS.items() if nome in pergunta.lower()][:1]
@@ -853,6 +862,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
     instrucoes = INSTRUCOES.format(agora=agora.strftime("%d/%m/%Y, %H:%M")) + (DIAGNOSTICO if diagnostico else "" if busca.a_fundo else RAPIDO)
     if jeito != "formal":
         instrucoes = re.sub(r"Personalidade: um assistente.*?(?=\n\nComo responder)", lambda _: AMIGO, instrucoes, flags=re.S)
+        if TRISTE.search(pergunta):
+            instrucoes = re.sub(r"- Você xinga, e xinga bastante.*?(?=\n- )", "- Aqui você não xinga.", instrucoes, flags=re.S)
     instrucoes += O_QUE_FAZ
     if tratamento:
         instrucoes = instrucoes.replace('"senhor"', f'"{tratamento}"')
@@ -933,7 +944,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             if direta:
                 return {**direta, "entendido": entendido}
         so_dele = memorias and re.search(r"\b(?:eu|meus?|minhas?)\b", pergunta, re.I) and not AGORA.search(pergunta)
-        if (texto and not ultima and not cobrada and not so_dele and not PAPO.search(pergunta) and not diagnostico and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
+        if (texto and not ultima and not cobrada and not so_dele and not PAPO.search(pergunta) and not desabafo(pergunta) and not diagnostico and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
                 and muda_com_o_tempo(f"{pergunta} {entendido or ''}")):
             cobrada = obrigar = True
             avisou.clear()
