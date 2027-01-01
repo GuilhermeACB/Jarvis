@@ -333,7 +333,7 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
 # ---------- Conversa contínua ----------
 CONVERSA = 12  # segundos ouvindo sem precisar do nome, depois de cada resposta
 # Depois destes pedidos o som é da música ou do vídeo, e não do usuário
-SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|play ?lists?|spotify|youtube|pausa|pausar|pause|continu\w+|"
+SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|play ?lists?|spotify|youtube|paus\w+|des ?paus\w+|continu\w+|volt\w+|retom\w+|solt\w+|play|som|"
                 r"próxima|pula|pular)\b")
 GENTILEZA = r"(?:(?:não|é|ok|está|certo|muito|beleza|então|tudo|bem|bom|ah|perfeito|legal|por enquanto|era|jarvis)[, ]+)*"
 AGRADECER = re.compile(GENTILEZA + r"(?:obrigad[oa]|valeu|(?:é )?só isso|mais nada|nada não)"
@@ -678,12 +678,82 @@ def tocar_playlist(nome, minha=False):
         falar("Não consegui tocar no Spotify.")
 
 
-def controlar_spotify(acao):
+def estado_spotify():
+    """O que o Spotify está tocando; {} se estiver parado há tempo ou se não der para saber."""
     try:
-        api_spotify("PUT", "/me/player/" + acao)
-    except Exception as erro:
-        print(f"Erro no Spotify: {erro}")
-        falar("Não consegui controlar o Spotify.")
+        return api_spotify("GET", "/me/player") or {}
+    except Exception:
+        return {}
+
+
+def controlar_spotify(acao):
+    """Pausa ("pause") ou continua ("play") a mesma música, conferindo se funcionou."""
+    if not os.path.exists(ARQUIVO_ID):
+        apertar(win32con.VK_MEDIA_PLAY_PAUSE)
+        return
+    quer_tocar, caminho = acao == "play", "/me/player/" + acao
+    for tentativa in range(2):
+        try:
+            api_spotify("PUT", caminho)
+            return
+        except Exception as falha:
+            erro = falha
+        estado = estado_spotify()
+        if estado and bool(estado.get("is_playing")) == quer_tocar:
+            if not tentativa:  # recusou porque já estava assim
+                falar("A música já está tocando." if quer_tocar else "A música já está pausada.")
+            return
+        if quer_tocar and not (estado.get("device") or {}).get("id"):  # o Spotify dormiu ou está fechado
+            try:
+                aparelho = dispositivo_spotify()
+            except Exception:
+                aparelho = None
+            if not aparelho:
+                falar("Abra o Spotify neste computador e peça de novo.")
+                return
+            caminho = "/me/player/play?device_id=" + urllib.parse.quote(aparelho)
+        time.sleep(0.4)
+    estado = estado_spotify()
+    if estado and bool(estado.get("is_playing")) == quer_tocar:
+        return
+    if estado:  # o Spotify recusou o pedido: usa a tecla de mídia do teclado
+        apertar(win32con.VK_MEDIA_PLAY_PAUSE)
+        return
+    print(f"Erro no Spotify: {erro}")
+    falar("Não consegui continuar a música." if quer_tocar else "Não há música tocando no Spotify.")
+
+
+# Frases inteiras, para "volta a tocar" não virar o nome de uma música
+EDUCADO = r"(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|agora|vai|então|aí|e|ei|já|jarvis|me) )*"
+RESTO = r"(?: (?:por favor|agora|aí|pra mim|para mim|já|jarvis|um pouco|um pouquinho|no spotify|do spotify|rapidinho))*"
+A_MUSICA = r"(?:(?:a|o|essa|esse|esta|este|minha|mesma|as) )*(?:músicas?|musicas?|som|faixa|canção|play ?list|spotify)"
+PAUSAR = re.compile(EDUCADO + r"(?:(?:d[áaê]r? |coloc\w+ |bot\w+ |p[oõ]e )?(?:um |uma |em |na |no |o |a )?(?:paus(?:a|ar|e|ou|o|ada|es)|pauser?)(?: " + A_MUSICA + r")?|"
+                    r"(?:par[ae]r?|interromp\w+|deslig\w+|cort\w+|segur\w+|silenci\w+) (?:(?:de )?tocar(?: " + A_MUSICA + r")?|(?:com )?" + A_MUSICA + r"))" + RESTO)
+ONDE_PAROU = (r"(?: (?:de )?(?:de novo|novamente|outra vez|de volta|onde (?:parou|estava|tava)|de onde (?:parou|estava|tava)|"
+              r"(?:que|o que|a que) (?:eu |você |já |se )*(?:estava|tava|paus\w+|par\w+|ouvia|tocava)(?: (?:tocando|ouvindo|escutando|pausad\w+))?))*")
+RETOMAR = re.compile(EDUCADO + r"(?:"
+    r"(?:des ?paus\w+|retom\w+|(?:tir\w+|sai\w*) (?:(?:" + A_MUSICA + r") )?(?:d[oae] |o |a )?paus[ea])(?: " + A_MUSICA + r")?|"
+    r"(?:d[áaê]r? )?(?:um |o )?play(?: n?" + A_MUSICA + r")?|"
+    r"(?:continu\w+|volt\w+|retorn\w+|solt\w+|segu\w+)(?: (?:a |à |com |para |pra )*(?:toc\w+|toqu\w+)?(?: ?" + A_MUSICA + r")?)?|"
+    r"(?:to(?:ca|car|que)|coloc\w+|coloque|bot\w+|põe)(?: " + A_MUSICA + r")?(?: (?:pra|para|a) tocar)?(?= (?:de novo|novamente|outra vez|de volta|(?:o |a )?que (?:eu |você |já |se )*(?:estava|tava|paus|par)))|"
+    r"(?:to(?:ca|car|que)|coloc\w+|coloque|bot\w+|põe) a mesma(?: música)?"
+    r")\b" + ONDE_PAROU + RESTO)
+
+
+def comando_de_musica(comando):
+    """Pausar e continuar, sem trocar de música. Devolve False se não for isso."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if PAUSAR.fullmatch(comando):
+        controlar_spotify("pause")
+    elif RETOMAR.fullmatch(comando):
+        controlar_spotify("play")
+    elif re.fullmatch(r"(?:par[ae]r?|chega|silêncio|quieto)" + RESTO, comando) and not (pesquisador and pesquisador.etapa):
+        if not estado_spotify().get("is_playing"):
+            return False
+        controlar_spotify("pause")
+    else:
+        return False
+    return True
 
 
 ARQUIVO_CIDADE = os.path.join(PASTA, "cidade.txt")
@@ -1208,7 +1278,7 @@ def mudar_volume(comando):
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
-         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  próxima música  ·  pausa",
+         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)")
 
@@ -1814,7 +1884,7 @@ def executar(comando):
 
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
-    if not respondendo and (comando_de_alarme(comando) or comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    if not respondendo and (comando_de_alarme(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
@@ -1825,7 +1895,7 @@ def executar(comando):
         mudar_volume(comando)
     elif re.search(r"\b(?:próxima|pul(?:a|ar|e)) (?:a |essa |esta )?(?:música|faixa)\b|^(?:próxima|pula|pular)$", comando):
         apertar(win32con.VK_MEDIA_NEXT_TRACK)
-    elif re.search(r"\b(?:música|faixa) anterior\b|\bvolt(?:a|ar) a música\b", comando):
+    elif re.search(r"\b(?:música|faixa) anterior\b|\bvolt(?:a|ar|e) uma (?:música|faixa)\b", comando):
         apertar(win32con.VK_MEDIA_PREV_TRACK, 2)  # o primeiro toque só volta ao começo
     elif re.search(r"\bo que você (?:sabe|pode|consegue)\b|^ajuda$|\b(?:seus|lista de) comandos\b", comando):
         mostrar_barra("ajuda")
@@ -1837,13 +1907,13 @@ def executar(comando):
         concluir_tarefa(concluir.group(1).strip(" .,"))
     elif respondendo and re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá)", comando):
         falar("Certo.")
-    elif re.search(r"\b(?:pausa|pausar|pause|para a música|parar a música)\b", comando):
+    elif re.search(r"\b(?:pausa|pausar|pause)\b", comando) and not re.match(r"to(?:c|qu)", comando):
         controlar_spotify("pause")
     elif re.search(r"\b(?:continua|continuar|continue)\b", comando):
         controlar_spotify("play")
     elif "youtube" not in comando and not re.search(r"\b(?:sair|desligar|encerrar|tchau)\b", comando) and (
             respondendo == "playlist" or (re.search(PLAYLIST, comando) and (musica or re.search(
-                r"\b(?:quero|ouvir|escutar|abr\w+|inici\w+|comec\w+|começ\w+|reproduz\w*|spotify)\b|^(?:a |minha )?" + PLAYLIST, comando)))):
+                r"\b(?:mud\w+|troc\w+|quero|ouvir|escutar|abr\w+|inici\w+|comec\w+|começ\w+|reproduz\w*|spotify)\b|^(?:a |minha )?" + PLAYLIST, comando)))):
         nome, minha = nome_da_playlist(comando if re.search(PLAYLIST, comando) else re.sub(
             r"^(?:(?:to(?:ca|que|car)|coloc(?:a|ar)|coloque|bot(?:a|ar|e)|pode ser|quero|é) )+(?:(?:a|o|um|uma) )?", "", comando))
         if nome:
@@ -1856,7 +1926,10 @@ def executar(comando):
         no_youtube = "youtube" in comando
         nome = re.sub(r"\b(?:no|do) (?:youtube|spotify)\b|\bpra mim\b", "", nome)
         nome = re.sub(r"^\s*(?:(?:uma|a|o) )?(?:música|musica|som)\b(?: (?:do|da|de))?", "", nome).strip()
-        if not nome:
+        estado = {} if nome or "uma" in comando.split() else estado_spotify()
+        if estado.get("item") and not estado.get("is_playing"):  # "toca a música", com uma pausada: é essa
+            controlar_spotify("play")
+        elif not nome:
             falar("Qual música, senhor?")
             aguardando_musica = True
         elif no_youtube:
