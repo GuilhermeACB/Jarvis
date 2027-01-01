@@ -2668,6 +2668,8 @@ class Pesquisador:
         if self.obedecendo and not diagnostico:
             falar("Não peguei esse pedido. Diga de outro jeito.")
             return
+        if pergunta == sem_xingo[0]:
+            pergunta = sem_xingo[1]
         self.parar()
         guardada = None if de_novo or diagnostico or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
         if guardada:
@@ -3311,9 +3313,11 @@ REINICIAR = ((re.compile(r"\b(?:restart(?:a|ar|e)|reset(?:a|ar|e)|reboot(?:a|ar)
              (re.compile(r"\b(?:desliga(?:r)?|desligue) e (?:liga(?:r)?|ligue)(?: de novo)?(?= (?:o|a|meu|esse) )"), "reinicia"),
              (re.compile(r"^((?:(?:por favor|você|pode|eu|quero|que|jarvis) )*)reinici(?:a|ar|e)(?: (?:aí|agora|tudo|por favor))*$"), r"\1reinicia o computador"))
 NAO_DESLIGAR = re.compile(r"\b(?:cancel\w+|par[ae]r?|não|desist\w+|esque[cç]\w+)\b.*\b(?:deslig\w+|reinici\w+|suspen\w+)\b")
-CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|confirmo|confirmado|com certeza|positivo|ok|tá|manda ver|desligar?|reiniciar?|suspender?|marcar?|"
-                       r"por favor|jarvis|senhor)[, ]*)+")
-SO_EDUCACAO = re.compile(r"(?:(?:por favor|jarvis|senhor)[, ]*)+")
+XINGO = r"(?:porra|caralho|krl|cacete|merda|desgraça|pô|poxa|arrombado|filho da puta|fdp|viado|vacilão|animal|mano|cara|bicho|véi|velho|irmão|parceiro|chefe)"
+CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|isso aí|confirmo|confirmado|com certeza|certeza|positivo|ok|okay|tá|tá bom|beleza|é|uhum|aham|manda(?: ver| bala)?|bora|vai|vai lá|vai fundo|demorou|fechou|faz|faça|fazer|pode crer|quero|eu quero|"
+                       r"desligar?|reiniciar?|suspender?|marcar?|apagar?|esvaziar?|ser|ir|logo|já|agora|por favor|jarvis|senhor|" + XINGO + r")[, ]*)+")
+SO_EDUCACAO = re.compile(r"(?:(?:por favor|jarvis|senhor|agora|já|logo|é|ser|ir|tá|" + XINGO + r")[, ]*)+")
+NEGAR = re.compile(r"(?:(?:agora|hoje|pode|ainda|melhor|claro que|é claro que|acho que|é|ah) )*(?:não|nao|nem|cancel\w+|deixa|nada|negativo|esque[cç]\w+|desist\w+|para|espera)\b")
 NAVEGADORES = {"opera", "chrome", "msedge", "firefox", "brave", "vivaldi"}
 esperando_sim = None  # (ação, quando, até que horas vale o "sim")
 desligamento = None   # {"acao", "quando", "avisou"}: marcado para depois
@@ -3524,7 +3528,7 @@ def comando_do_computador(comando):
                 falar({"desligar": "Desligando. Até logo.", "reiniciar": "Reiniciando. Até já.", "suspender": "Suspendendo. Até logo."}[acao])
                 desligar_computador(acao)
             return True
-        if re.match(r"(?:não|nao|cancel\w+|deixa|nada|negativo|esque[cç]\w+)\b", comando):
+        if NEGAR.match(comando):
             falar("Certo, deixei aberto." if acao == "forçar" else f"Certo, não vou {acao}.")
             return True
     if desligamento and (NAO_DESLIGAR.search(comando) or re.fullmatch(r"cancel\w+(?: isso)?|não", comando)):
@@ -4284,7 +4288,7 @@ def comando_de_diagnostico(comando):
             salvar_ajuste("olhar_tela", True)
             diagnosticar(esperava[0], olhar=True)
             return True
-        if re.match(r"(?:não|cancel\w+|deixa|nada|negativo)\b", comando):
+        if NEGAR.match(comando):
             falar("Certo, não vou olhar.")
             return True
     if NAO_OLHAR.fullmatch(comando):
@@ -5036,8 +5040,27 @@ def separar_pedidos(comando):
     return partes if 1 < len(partes) <= 4 else [comando]
 
 
+NO_FIM = re.compile(r"(?<! ess[ae])(?<! est[ae])(?<! dess[ae])(?<! ness[ae])(?<! um)(?<! uma)(?<! que)(?<! d[aeo])(?<! [aeoé])(?:,? " + XINGO + r")+$")
+NO_COMECO = re.compile(r"^(?:" + XINGO + r",? )+(?=\w+ )")
+sem_xingo = "", ""  # (como foi executado, como foi dito): a conversa com a IA recebe a frase inteira
+
+
+def tirar_xingo(comando):
+    """"Abre a Steam, porra" é "abre a Steam". O que é para guardar ou digitar fica como foi dito."""
+    global sem_xingo
+    sem_xingo = "", ""
+    if re.search(r"\b(?:anot\w+|digit\w+|lembr\w+|escrev\w+|lista|me cham\w+)\b", comando):
+        return comando
+    limpo = NO_FIM.sub("", NO_COMECO.sub("", comando)).strip(" ,")
+    if not limpo or limpo == comando:
+        return comando
+    sem_xingo = limpo, comando
+    return limpo
+
+
 def executar(comando):
     """Executa o comando, ou os comandos ditos juntos. Devolve False quando for para encerrar."""
+    comando = tirar_xingo(comando)
     partes = [comando] if aguardando_musica or montando_modo else separar_pedidos(comando)
     for i, parte in enumerate(partes):
         antes = esperando_sim, esperando_tela
