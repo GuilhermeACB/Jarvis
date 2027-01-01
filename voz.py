@@ -62,7 +62,10 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "william": ("William, internacional", "en-AU-WilliamMultilingualNeural", "-8Hz"),
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
 }
-VOZES_FISH = {  # só vozes marcadas como licenciadas no site, da mais grave para a menos grave
+VOZES_FISH = {  # as três primeiras são da própria Fish Audio, e não cópia de alguém
+    "2607a41f6f0c4a8bb12cae5f84e1fc64": "Caio, jovem e brincalhão",
+    "b3a986e628a2415796b56c34479f3bc5": "Samuel, jovem e tranquilo",
+    "0ffee1af32254090b3630823baade12b": "Rafael, jovem e animado",
     "0138ed30065947039a2bb976fbc2b3ac": "William Silva, grave e sereno",
     "6330b9dbceac436a80f24b3f4440d75a": "Samuka, profundo",
     "57392b49b51147af91982783119e238e": "Ricardo Riko, calmo e pausado",
@@ -509,7 +512,8 @@ EMOCOES = tuple((re.compile(padrao, re.I), direcao) for padrao, direcao in (
     (r"\bsinto muito\b|\bmeus sentimentos\b|\bluto\b|\bfaleceu\b|\bmorreu\b|\bbarra pesada\b|\bdesabafar\b", "gentle, compassionate"),
     (r"^atenção\b|\bperigo|\bcuidado\b|\bemergência\b|o que não estiver salvo se perde", "serious"),
     (r"\b(?:ha){2,}|\b(?:he){2,}|\bk{3,}", "laughing"),
-    (r"\bfoi mal\b|^ih\b|^pô, (?:não|essa eu)|\bque pena\b|\binfelizmente\b|^ó, falta\b", "apologetic, casual"),
+    (r"\bfoi mal\b|^ih\b|^pô, (?:não|essa eu)|\bque pena\b|\binfelizmente\b|^ó, falta\b|aí tu me fode", "apologetic, casual"),
+    (r"\bt(?:á|a) (?:surdo|de sacanagem)|preguiçoso|folgado|me devendo|vida boa|\btu é (?:ruim|burro|foda)|\bfala, porra", "teasing, playful"),
     (r"\bbora\b|solta o som|\bbrab[ao]\b|^aí sim|^boa!|\bdemais!|\bmaneir|é pra já|\bparabéns\b|\buhu|\bshow\b", "excited"),
     (r"^(?:fala|e aí|opa|valeu|falou|tamo junto|é nóis|demorou|fechou|beleza|suave|prontinho|feito|tá na mão|bom dia|boa tarde|boa noite)\b", "cheerful, friendly"),
     (r"^(?:ué|nossa|caramba|sério|eita|caraca)\b", "surprised")))
