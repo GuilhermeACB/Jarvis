@@ -2,3 +2,8 @@
 spotify.txt
 spotify_token.json
 email.txt
+
+# Ficam so no computador
+backups/
+Jarvis.exe
+*.bak
