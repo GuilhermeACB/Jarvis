@@ -64,8 +64,10 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
 }
 # Jeito fixo de uma voz, somado à emoção da frase. O código da voz vem antes do "#".
-ESTILOS_FISH = {"coroa": "elderly man, raspy, slow"}
-VOZES_FISH = {  # as cinco primeiras são da própria Fish Audio, e não cópia de alguém
+ESTILOS_FISH = {"coroa": "elderly man, raspy, slow", "filme": "calm, refined AI butler, composed, dry wit"}
+VOZES_FISH = {  # as sete primeiras são da própria Fish Audio, e não cópia de alguém
+    "0a51cbb085be4933b620ab9bfa6964ca#filme": "Marcelo, calmo, estilo filme",
+    "9a3a69c63dbc4774ac41b03945229dc8#filme": "Alistair, britânico, estilo filme",
     "7867cd0921824c0fafad69768d111b96#coroa": "Otávio, coroa da sinuca",
     "98829894c10249a3bc3918f20d718858": "André, 40 anos, de boa",
     "2607a41f6f0c4a8bb12cae5f84e1fc64": "Caio, jovem e brincalhão",

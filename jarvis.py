@@ -2041,7 +2041,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
+         "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  coloca a voz do (nome)  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
@@ -2395,6 +2395,24 @@ class Pesquisador:
             mostrar()
 
 
+# Como o microfone costuma escrever os nomes das vozes
+NOMES_DAS_VOZES = {"alistair": r"alist[ae]i?r|alist[ae]r|a?listér|ali ?ster|a lista(?: aí)?|lista(?: aí)?|alistar|britânico|inglês", "marcelo": r"marcell?o", "otávio": r"ot[áa]vio|coroa(?: da sinuca)?|velho"}
+VOZ_PEDIDA = re.compile(r"(?:(?:por favor|jarvis|agora|você|pode|quero|queria|que|eu|então|cara) )*(?:(?:troc|mud|coloc|coloqu|bot|põe|us|volt|deix|fal)\w* )?(?:(?:a|de|sua|tua|pra|para|com|na|o) )*"
+                        r"voz (?:(?:do|de|da|para|pra|pro|a|o) )*(.+?)(?: (?:por favor|agora|de novo|aí|jarvis))*")
+
+
+def voz_pedida(comando):
+    """"Coloca a voz do Marcelo": devolve o código da voz, ou None se não for isso."""
+    achado = VOZ_PEDIDA.fullmatch(" ".join(comando.split()).strip(" .,!?"))
+    if not achado:
+        return None
+    for codigo, nome in servico_de_voz.VOZES_FISH.items():
+        nome = nome.split(",")[0].lower()
+        if re.fullmatch(NOMES_DAS_VOZES.get(nome, re.escape(nome)), achado[1]):
+            return codigo
+    return None
+
+
 _ECO_ANTES = (r"(?:(?:por favor|você|tu|pode|podia|consegue|quero|queria|agora|que|eu|então|cara|mano|fala|fale|jarvis|está|tá|ficou|ainda|é|a (?:sua |tua )?voz|com|aí|só|dá (?:uma|para|pra)) )*"
               r"(?:(?:tir|remov|deslig|desativ|lig|ativ|coloc|coloqu|bot|põe|deix|aument|diminu|abaix|baix|reduz|volt|diminuíd)\w* )?(?:(?:o|a|de|do|da|com|um|uma|esse|essa|mais|menos|muito|muita|demais|sem|na|pouco|pouquinho|bocado|tanto) )*")
 _ECO_DEPOIS = r"(?: (?:da|na|de|do|sua|tua|voz|garagem|aí|agora|demais|um|pouco|pouquinho|mais|menos|cara|mano|por favor|jarvis|pra mim|para mim))*"
@@ -2436,6 +2454,12 @@ def comando_de_voz(comando):
         return time.time() - locutor.parou_em < 3 and not (pesquisador and pesquisador.etapa)
     if comando == "repete a voz nova":  # enviado pela tela de ajustes ao salvar
         falar("Voz definida. Estou à sua disposição.")
+    elif codigo := voz_pedida(comando):
+        if not servico_de_voz.chave_fish():
+            falar("Essa voz precisa da Fish Audio, que não está configurada.")
+        else:
+            locutor.mudar(provedor="fish", voz_fish=codigo)
+            falar(f"Pronto, agora é a voz do {servico_de_voz.VOZES_FISH[codigo].split(',')[0]}. O que achou?")
     elif re.search(r"\bconfigur\w+ (?:a |sua )?voz\b|\b(?:troc|mud)\w+ (?:a |de |sua )?voz\b", comando):
         pesquisador.janela.fila_tela.put({"abrir": "voz"})
         falar("Abri as configurações de voz.")
