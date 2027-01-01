@@ -1401,16 +1401,16 @@ def tocar_do_gosto(lista, abertura):
 
 # ---------- Mais do Spotify: fila, artista, álbum, o que está tocando ----------
 _TOCA = r"(?:(?:jarvis|agora|então|cara|por favor|você|pode|eu quero|quero|queria|que|ouvir|escutar) )*(?:(?:to(?:c|qu)|coloc|coloqu|bot|põe|pôr|adicion|acrescent|mand|solt)\w* )?(?:aí |pra mim |para mim )?"
-_FIM = r"(?: (?:aí|agora|por favor|pra mim|para mim|no spotify|do spotify|jarvis))*"
-NA_FILA = re.compile(_TOCA + r"(?:a (?:música|musica) )?(?P<a>.+?) (?:na|pra|para a|à) (?:fila|sequência)(?: de (?:músicas?|reprodução))?" + _FIM +
-                     r"|(?:(?:e )?(?:depois|em seguida|na sequência)(?: d?(?:essa|dessa|desta|esta|isso|disso)(?: (?:música|musica|aí))?)?,? )(?:to(?:c|qu)|coloc|coloqu|bot|põe)\w* (?:a (?:música|musica) )?(?P<b>.+?)" + _FIM)
-DO_ARTISTA = re.compile(_TOCA + r"(?:(?:só|as|uma?s|algumas|mais) )*(?:(?:músicas|musicas|sons|coisas|sucessos) (?:do|da|de|dos|das)|(?:o|a) (?:artista|banda|cantora?|grupo|dupla)) (?P<nome>.+?)" + _FIM)
-DO_ALBUM = re.compile(_TOCA + r"(?:o |um )?(?:álbum|album|disco|cd) (?:do |da |de )?(?P<nome>.+?)" + _FIM)
+_FIM_DA_MUSICA = r"(?: (?:aí|agora|por favor|pra mim|para mim|no spotify|do spotify|jarvis))*"
+NA_FILA = re.compile(_TOCA + r"(?:a (?:música|musica) )?(?P<a>.+?) (?:na|pra|para a|à) (?:fila|sequência)(?: de (?:músicas?|reprodução))?" + _FIM_DA_MUSICA +
+                     r"|(?:(?:e )?(?:depois|em seguida|na sequência)(?: d?(?:essa|dessa|desta|esta|isso|disso)(?: (?:música|musica|aí))?)?,? )(?:to(?:c|qu)|coloc|coloqu|bot|põe)\w* (?:a (?:música|musica) )?(?P<b>.+?)" + _FIM_DA_MUSICA)
+DO_ARTISTA = re.compile(_TOCA + r"(?:(?:só|as|uma?s|algumas|mais) )*(?:(?:músicas|musicas|sons|coisas|sucessos) (?:do|da|de|dos|das)|(?:o|a) (?:artista|banda|cantora?|grupo|dupla)) (?P<nome>.+?)" + _FIM_DA_MUSICA)
+DO_ALBUM = re.compile(_TOCA + r"(?:o |um )?(?:álbum|album|disco|cd) (?:do |da |de )?(?P<nome>.+?)" + _FIM_DA_MUSICA)
 QUE_MUSICA = re.compile(r"(?:(?:jarvis|e|me|fala|diz|cara|mano|aí) )*(?:(?:que|qual) (?:é )?(?:a |o )?(?:nome (?:da |dessa |desta )?)?(?:música|musica|som|faixa)?(?: (?:é|que))*(?: (?:essa|esta|esse|está|tá|tocando|aí|agora|a|o nome|dela))*|"
                         r"(?:o )?que (?:é que )?(?:está|tá) tocando|quem (?:é que )?(?:está |tá )?(?:canta(?:ndo)?|toca(?:ndo)?)(?: (?:essa|esta|isso|aí|agora|a))*(?: (?:música|musica|som))?|(?:de )?quem é (?:essa|esta|esse) (?:música|musica|som))(?: (?:aí|agora|jarvis))*")
 _LIGA = r"(?:(?:jarvis|você|pode|quero|que|deix|coloc|coloqu|bot|põe|lig|ativ|o|a|as|no|em|essa|esta|na|toc|toqu)\w* )*"
-ALEATORIO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da )*)?" + _LIGA + r"(?:(?:modo |ordem )?(?:aleatório|aleatória|shuffle)|embaralh\w*(?: (?:as|a|músicas|playlist|fila))*)" + _FIM)
-REPETICAO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da |a )*)?" + _LIGA + r"(?:(?:repet\w*|loop) (?:(?:essa|esta|a|da|dessa|sem parar) ?)*(?:música|musica|faixa|som)(?: sem parar)?|(?:música|musica|faixa|som) (?:em |no |na )?(?:loop|repetição|repetindo|repetir|pra repetir|para repetir)|(?:em |no )?(?:modo )?(?:loop|repetição))" + _FIM)
+ALEATORIO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da )*)?" + _LIGA + r"(?:(?:modo |ordem )?(?:aleatório|aleatória|shuffle)|embaralh\w*(?: (?:as|a|músicas|playlist|fila))*)" + _FIM_DA_MUSICA)
+REPETICAO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da |a )*)?" + _LIGA + r"(?:(?:repet\w*|loop) (?:(?:essa|esta|a|da|dessa|sem parar) ?)*(?:música|musica|faixa|som)(?: sem parar)?|(?:música|musica|faixa|som) (?:em |no |na )?(?:loop|repetição|repetindo|repetir|pra repetir|para repetir)|(?:em |no )?(?:modo )?(?:loop|repetição))" + _FIM_DA_MUSICA)
 
 
 def buscar_no_spotify(tipo, termo, limite=1):
@@ -1438,7 +1438,7 @@ def achar_faixa(nome):
     return [faixas[melhor] if notas[melhor] >= max(0.6, notas[0] + 0.2) else faixas[0]]
 
 
-CLIMAS = r"(?:treino|treinar|academia|festa|churrasco|balada|dormir|estudar|estudo|relaxar|relax|jogar|jogo|viagem|carro|trabalho|trabalhar|natal|ano novo|praia|amor|dor de cotovelo|sofrência|anos? \d+|\d+)"
+MOMENTOS = r"(?:treino|treinar|academia|festa|churrasco|balada|dormir|estudar|estudo|relaxar|relax|jogar|jogo|viagem|carro|trabalho|trabalhar|natal|ano novo|praia|amor|dor de cotovelo|sofrência|anos? \d+|\d+)"
 
 
 def mais_do_spotify(comando):
@@ -1498,7 +1498,7 @@ def mais_do_spotify(comando):
 def tocar_artista_ou_album(tipo, nome):
     achados = buscar_no_spotify(tipo, nome, 5)
     if tipo == "artist":
-        if re.fullmatch(rf"(?:{CLIMAS}|{'|'.join(GENERO.values())})(?: .*)?", nome):  # "músicas de treino" não é artista
+        if re.fullmatch(rf"(?:{MOMENTOS}|{'|'.join(GENERO.values())})(?: .*)?", nome):  # "músicas de treino" não é artista
             tocar_playlist(nome)
             return
         achado = max(achados, key=lambda item: parecidos(nome, item["name"]), default=None)
@@ -2244,6 +2244,12 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "meus e-mails  ·  lê o e-mail do (nome)  ·  marca todos os e-mails como lidos",
          "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
          "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
+
+
+# O cartão no topo da tela: cabe só o principal; a lista inteira vai para a janela
+AJUDA_CURTA = ("qualquer pergunta, ou só bater papo", "toca (música)  ·  toca uma do seu gosto  ·  pausa", "que música é essa  ·  coloca (música) na fila", "abre (programa, jogo ou site)  ·  fecha (programa)",
+               "me acorda às 7  ·  me lembra de (algo) às 15 horas", "anota (tarefa)  ·  coloca leite na lista de compras", "ganhei  ·  perdi  ·  como está o placar", "quanto é 15% de 230  ·  quantos dias faltam pro Natal",
+               "previsão do tempo  ·  notícias  ·  meus e-mails", "modo jogo  ·  como está o PC  ·  olha a minha tela", "lembra que (algo)  ·  o que você sabe sobre mim", "coloca a voz do Marcelo  ·  menos eco  ·  volume 40", "som alto? aperte Ctrl + Alt + J e fale")
 
 
 def buscar_noticias(assunto=""):
@@ -4454,7 +4460,7 @@ def comandos_rapidos(comando):
 
 
 # ---------- Sites ----------
-SITES = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
+PAGINAS = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
          "twitter": "https://x.com", "x": "https://x.com", "gmail": "https://mail.google.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com", "chat gbt": "https://chatgpt.com", "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
          "prime video": "https://www.primevideo.com", "disney plus": "https://www.disneyplus.com", "globoplay": "https://globoplay.globo.com", "globo": "https://www.globo.com", "ge": "https://ge.globo.com", "globo esporte": "https://ge.globo.com", "github": "https://github.com",
          "mercado livre": "https://www.mercadolivre.com.br", "amazon": "https://www.amazon.com.br", "shopee": "https://shopee.com.br", "reddit": "https://www.reddit.com", "google maps": "https://www.google.com/maps", "maps": "https://www.google.com/maps", "mapa": "https://www.google.com/maps",
@@ -4465,7 +4471,7 @@ SITES = {"instagram": "https://www.instagram.com", "insta": "https://www.instagr
 def site_pedido(nome):
     """Endereço do site, pelos nomes conhecidos ou dito por extenso ("globo ponto com"). None se não for site."""
     nome = re.sub(r"^(?:(?:o|a) )?(?:site|página) (?:(?:do|da|de|o|a) )?", "", nome.lower().strip())
-    if endereco := SITES.get(nome) or SITES.get(sem_enfeite(nome)):
+    if endereco := PAGINAS.get(nome) or PAGINAS.get(sem_enfeite(nome)):
         return endereco
     endereco = re.sub(r" ?\bponto\b ?", ".", nome).replace(" ", "")
     return "https://" + endereco if re.fullmatch(r"(?:[a-z0-9-]{2,40}\.){1,3}(?:com|net|org|gg|tv|io|br|dev|app)", endereco) else None
@@ -5008,7 +5014,7 @@ class Barra:
             self.alvo = (480, self.tela.bbox(medida)[3] + 74)
             self.tela.delete(medida)
         elif estado == "ajuda":
-            self.alvo = (440, 46 + 23 * len(AJUDA))
+            self.alvo = (440, 46 + 23 * len(AJUDA_CURTA))
         elif estado == "tarefas":
             self.alvo = (400, 50 + 26 * max(1, min(len(dados), 5)) + (18 if len(dados) > 5 else 0))
         elif estado == "noticias":
@@ -5169,7 +5175,7 @@ class Barra:
     def pintar_ajuda(self, x1, x2, altura):
         self.reator(x1 + 26, 20, 8)
         self.tela.create_text(x1 + 44, 20, text='DIGA "JARVIS" E...', anchor="w", fill=AZUL, font=("Segoe UI", 10, "bold"))
-        for i, linha in enumerate(AJUDA):
+        for i, linha in enumerate(AJUDA_CURTA):
             self.tela.create_text(x1 + 44, 48 + 23 * i, text=linha, anchor="w", fill=TEXTO, font=("Segoe UI", 10))
 
     def pintar_tarefas(self, x1, x2, altura):
