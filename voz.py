@@ -62,7 +62,10 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "william": ("William, internacional", "en-AU-WilliamMultilingualNeural", "-8Hz"),
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
 }
-VOZES_FISH = {  # as quatro primeiras são da própria Fish Audio, e não cópia de alguém
+# Jeito fixo de uma voz, somado à emoção da frase. O código da voz vem antes do "#".
+ESTILOS_FISH = {"coroa": "elderly man, raspy, slow"}
+VOZES_FISH = {  # as cinco primeiras são da própria Fish Audio, e não cópia de alguém
+    "7867cd0921824c0fafad69768d111b96#coroa": "Otávio, coroa da sinuca",
     "98829894c10249a3bc3918f20d718858": "André, 40 anos, de boa",
     "2607a41f6f0c4a8bb12cae5f84e1fc64": "Caio, jovem e brincalhão",
     "b3a986e628a2415796b56c34479f3bc5": "Samuel, jovem e tranquilo",
@@ -521,7 +524,7 @@ EMOCOES = tuple((re.compile(padrao, re.I), direcao) for padrao, direcao in (
     (r"^(?:ué|nossa|caramba|sério|eita|caraca)\b", "surprised")))
 
 
-def com_emocao(texto, tom="normal"):
+def com_emocao(texto, tom="normal", estilo=""):
     """Põe a direção no começo de cada frase em que o sentimento muda. Num assunto triste, nada de animação no resto."""
     frases = re.findall(r".+?(?:[.!?…]+(?=\s|$)|$)\s*", texto, re.S)
     triste, saida, antes = bool(EMOCOES[0][0].search(texto)), [], ""
@@ -532,7 +535,10 @@ def com_emocao(texto, tom="normal"):
             direcao = "serious"
         else:
             direcao = next((item for padrao, item in EMOCOES if padrao.search(frase.strip())), "conversational, friendly")
-        saida.append((f"[{direcao}] " if direcao != antes else "") + frase)
+        if estilo:  # repetido em toda frase, para a voz não perder o jeito no meio
+            saida.append(f"[{estilo}, {direcao}] {frase}")
+        else:
+            saida.append((f"[{direcao}] " if direcao != antes else "") + frase)
         antes = direcao
     return "".join(saida)
 
@@ -555,7 +561,8 @@ class FishAudio:
             raise FalhaVoz("falta conectar a chave em Ajustes, Voz do Jarvis", 86400)
         # O modelo grátis não aceita mudar a velocidade. Colchetes seriam lidos como instrução de emoção.
         limpo = re.sub(r"\bk{3,}\b", "ha ha ha", re.sub(r"[\[\]<>]", " ", por_extenso(texto)), flags=re.I)
-        corpo = {"text": com_emocao(limpo, tom), "temperature": 0.8, "reference_id": config["voz_fish"], "format": "pcm",
+        voz, _, estilo = config["voz_fish"].partition("#")
+        corpo = {"text": com_emocao(limpo, tom, ESTILOS_FISH.get(estilo, "")), "temperature": 0.8, "reference_id": voz, "format": "pcm",
                  "sample_rate": TAXA, "latency": "balanced"}
         pedido = urllib.request.Request(API_FISH + "/v1/tts", data=json.dumps(corpo).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + chave, "model": MODELO_FISH})
