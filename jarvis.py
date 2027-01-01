@@ -91,7 +91,7 @@ def com_tratamento(frase):
 # Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
 # Só elas: textos com dados seus (e-mails, tarefas) nunca ficam guardados.
 FRASES_FIXAS = frozenset((
-    "Sem microfone. Digite os comandos.", "Qual música, senhor?", "Qual playlist, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
+    "Sem microfone. Digite os comandos.", "Alarme desligado.", "Para que horas?", "Qual música, senhor?", "Qual playlist, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
     "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube", "Abrindo o Google", "Abrindo o bloco de notas",
     "Abrindo a calculadora", "Nenhum e-mail novo.", "Sua lista está vazia.", "Você não tem lembretes.",
     "Não encontrei essa tarefa.", "Pesquisa interrompida.", "Assunto encerrado. Podemos começar de novo.",
@@ -892,14 +892,14 @@ def quantidade(texto):
     return int(texto) if texto.isdigit() else QUANTIDADES[texto]
 
 
-def entender_horario(pedido, agora):
+def entender_horario(pedido, agora, alarme=False):
     """Separa 'tomar água às 15 horas' em (quando, 'tomar água'). quando é None se não houver horário."""
     resto, quando = pedido, None
     duracao = re.search(r"\b(?:em|daqui(?: a)?|de|para|por)? ?(?:" + QUANTIDADE + r" (segundo|minuto|hora)s?( e meia)?|(meia hora))\b",
                         pedido)
     relogio = re.search(r"\b(?:às|as|à|ao|a) (?:(meio[- ]dia)|(meia[- ]noite)|" + QUANTIDADE +
                         r"(?:(?::|h)(\d{2})|(?: horas?)? e (meia|\d{1,2})(?: minutos?)?)?(?: horas?|h)?)"
-                        r"(?: da (manhã|tarde|noite))?(?!\w)", pedido)
+                        r"(?: da (manhã|tarde|noite|madrugada))?(?!\w)", pedido)
     if duracao and not (relogio and relogio.start() <= duracao.start()):
         segundos = 1800 if duracao[4] else quantidade(duracao[1]) * {"segundo": 1, "minuto": 60, "hora": 3600}[duracao[2]]
         if duracao[3]:
@@ -918,14 +918,16 @@ def entender_horario(pedido, agora):
                 hora = 0
             if hora > 23 or minuto > 59:
                 return None, pedido
-            if periodo in ("tarde", "noite") and hora < 12:
+            if periodo in ("noite", "madrugada") and hora == 12:
+                hora = 0
+            elif periodo == "tarde" and hora < 12 or periodo == "noite" and 5 <= hora < 12:  # "2 da noite" é de madrugada
                 hora += 12
             certa = bool(dia or noite or periodo) or hora > 12 or hora == 0
             resto = pedido[:relogio.start()] + " " + pedido[relogio.end():]
         quando = agora.replace(hour=hora, minute=minuto, second=0, microsecond=0)
         if amanha:
             quando += datetime.timedelta(days=1)
-            if not certa and hora < 7:  # "amanhã às 3" costuma ser da tarde
+            if not certa and hora < 7 and not alarme:  # "amanhã às 3" costuma ser da tarde
                 quando += datetime.timedelta(hours=12)
         elif quando <= agora:
             quando += datetime.timedelta(hours=12 if not certa and hora < 12 else 24)
@@ -962,19 +964,115 @@ def tipo_lembrete(palavra):
     return "alarme" if palavra.startswith(("alarme", "despertador", "acord")) else "lembrete"
 
 
-def criar_lembrete(achado):
+TIPOS = r"(?:lembrete|timer|temporizador|alarme|despertador)s?"
+# "Você pode colocar um alarme, um despertador, para as 2:30": o pedido nem sempre começa pelo verbo
+CRIAR = re.compile(r"\b(?:cri|coloc|coloq|bot|põe|poe|pôr|por|ponh|faz|faç|marc|marq|program|ativ|defin|ajust|configur|lig|quer|precis|"
+                   r"adicion|deix|agend|toc|toq)\w*\b.*?\b(?P<tipo>" + TIPOS + r")\b(?:[ ,]+(?:(?:um|uma|ou|o|e) )*" + TIPOS + r"\b)*\s*(?P<pedido>.*)")
+ME_ACORDA = re.compile(r"\bme (?P<tipo>acord)(?:a|e|ar)\b\s*(?P<pedido>.*)")
+TIRAR = r"\b(?:cancel|apag|remov|deslig|tir|desativ|desmarc|exclu)\w*\b"
+TROCAR = re.compile(r"\b(?:troc|troq|mud|alter|pass|adiant|atras|remarc|corrig|ajust)\w*\b(?P<antes>.*)\b(?:para|pra|pras|pro)\b(?P<depois>.*)")
+CONSULTAR = (r"^(?:quais|qual|quantos|quando|que horas|cadê|(?:você|já|você já) (?:coloc|marc|salv|cri|program)ou)\b.*\b" + TIPOS + r"\b")
+CONSULTAR_TALVEZ = r"^(?:eu )?(?:tem|tenho|ver|mostr\w+|list\w+|meus?|algum)\b.*\b" + TIPOS + r"\b"
+HORA_SOLTA = (r"(?:\d|meio[- ]dia\b|meia[- ]noite\b|(?:" + "|".join(QUANTIDADES) + r")(?= horas?\b| e (?:meia|\d)| da |$))(?!\d* ?(?:segundo|minuto))")
+ENCHIMENTO = (r"\b(?:correto|certo|por favor|tá(?: bom)?|ok|viu|beleza|(?:pra|para) mim|jarvis|entendeu|" + TIPOS + r"|(?:me )?acordar|tocar|"
+              r"(?:de|da) (?:manhã|tarde|noite|madrugada)|um|uma|horas?|amanhã|hoje)\b")
+esperando_horario = None  # o pedido que ficou sem horário: (tipo, texto, lembrete que vai mudar ou None)
+
+
+def horario_do_pedido(pedido, agora, tipo):
+    """Como entender_horario, mas em alarmes "para 7 horas" é a hora do relógio, e não daqui a 7 horas."""
+    if tipo != "alarme":
+        return entender_horario(pedido, agora)
+    for tentativa in (re.sub(r"\b(?:(?:para|pra|pras|de|das|nas|umas) )+(?:as |às |a |à )?(?=" + HORA_SOLTA + ")", " às ", pedido),
+                      re.sub(r"(?<![\w:])(?=" + HORA_SOLTA + ")", "às ", pedido, count=1)):
+        quando, texto = entender_horario(tentativa, agora, True)
+        if quando and (re.search(r"\bàs\b", tentativa) or texto != pedido):
+            texto = " ".join(re.sub(ENCHIMENTO, " ", texto).split())
+            return quando, re.sub(r"^(?:(?:de|do|da|que|para|pra|o|a|e)\b\s*)+", "", texto).strip(" ,.")
+    return None, pedido
+
+
+def mesma_hora(item, texto, agora):
+    """O lembrete é o do horário citado no texto? "Duas e meia" vale para 2:30 e 14:30."""
+    citado = horario_do_pedido(texto, agora, "alarme")[0]
+    dele = datetime.datetime.fromtimestamp(item["quando"])
+    return bool(citado) and (citado.hour % 12, citado.minute) == (dele.hour % 12, dele.minute)
+
+
+def comando_de_alarme(comando):
+    """Cria, troca ou mostra alarmes, timers e lembretes. Devolve False se não for com ele."""
+    global esperando_horario
+    esperava, esperando_horario = esperando_horario, None
+    comando = " ".join(re.sub(r"\b(?:por favor|(?:para|pra) mim)\b", " ", comando).split())
     agora = datetime.datetime.now()
-    quando, texto = entender_horario(achado["pedido"], agora)
+    if re.search(ANOTAR, comando) or (re.search(PERGUNTA, comando) and not re.search(DO_JARVIS, comando)):
+        return False
+    if re.search(CONSULTAR, comando):
+        falar_lembretes()
+        return True
+    troca, guardados = TROCAR.search(comando), ler_lembretes()
+    if troca and not re.match(LEMBRAR, comando):
+        citado = re.search(r"\b" + TIPOS + r"\b", comando)
+        da_hora = [item for item in guardados if mesma_hora(item, troca["antes"], agora)]
+        if citado or da_hora:
+            tipo = tipo_lembrete(citado[0]) if citado else da_hora[-1].get("tipo", "lembrete")
+            do_tipo = [item for item in guardados if item.get("tipo", "lembrete") == tipo]
+            velho = (da_hora or do_tipo or [None])[-1]
+            quando = horario_do_pedido("para " + troca["depois"].strip(), agora, "alarme")[0]
+            marcar(tipo, "", quando, agora, velho, trocando=True, exato=re.search(r"\bamanhã|\bhoje|\bda (?:manhã|tarde|noite|madrugada)", troca["depois"]))
+            return True
+    achado = re.match(LEMBRAR, comando)
+    if achado:
+        tipo, pedido = tipo_lembrete(achado["timer"] or achado["alarme"] or ""), achado["pedido"]
+    else:
+        achado = ME_ACORDA.search(comando) or CRIAR.search(comando)
+        if achado and re.search(TIRAR + r"|\b(?:músicas?|play ?lists?|youtube|spotify)\b", comando[:achado.start("pedido")]):
+            achado = None
+        if achado:
+            tipo, pedido = tipo_lembrete(achado["tipo"]), achado["pedido"]
+    if achado:
+        quando, texto = horario_do_pedido(pedido, agora, tipo)
+        if not quando:  # "às 7 horas coloca um alarme"
+            quando = horario_do_pedido(comando[:achado.start("pedido")], agora, tipo)[0]
+        marcar(tipo, texto if quando else pedido, quando, agora)
+        return True
+    if re.search(CONSULTAR_TALVEZ, comando):
+        falar_lembretes()
+        return True
+    if esperava:  # a resposta para "que horas?"
+        quando = horario_do_pedido(comando, agora, "alarme" if esperava[0] == "alarme" or esperava[2] else esperava[0])[0]
+        if quando:
+            marcar(esperava[0], esperava[1], quando, agora, esperava[2], trocando=bool(esperava[2]))
+            return True
+        if re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá|esquece)", comando):
+            falar("Certo.")
+            return True
+    return False
+
+
+def marcar(tipo, texto, quando, agora, velho=None, trocando=False, exato=False):
+    """Guarda o lembrete; com "velho", troca o horário dele."""
+    global esperando_horario
     if not quando:
-        falar("Diga também o horário. Por exemplo: me lembra de beber água em dez minutos.")
+        esperando_horario = tipo, texto, velho
+        falar("Para que horas?")
         return
-    texto = texto or ("Tempo esgotado" if achado["timer"] in ("timer", "temporizador")
-                      else "Hora do alarme" if achado["timer"] or achado["alarme"] else "Lembrete")
+    if velho:
+        texto, antigo = velho["texto"], datetime.datetime.fromtimestamp(velho["quando"])
+        if not exato:  # sem dizer manhã ou noite, vale o mais perto do horário que já estava marcado
+            quando = min((c for c in (quando + datetime.timedelta(hours=h) for h in (-12, 0, 12, 24)) if c > agora),
+                         key=lambda c: abs(c - antigo))
+    texto = re.sub(r"^(?:(?:para|pra|de|que)\b\s*)+$", "", texto) or {"timer": "Tempo esgotado", "alarme": "Hora do alarme"}.get(tipo, "Lembrete")
     texto = texto[0].upper() + texto[1:]
-    salvar_lembretes(ler_lembretes() + [{"quando": quando.timestamp(), "texto": texto,
-                                           "tipo": tipo_lembrete(achado["timer"] or achado["alarme"] or "")}])
+    novo = {"quando": quando.timestamp(), "texto": texto, "tipo": tipo}
+    salvar_lembretes([item for item in ler_lembretes() if item != velho and item != novo] + [novo])
     falta = (quando - agora).total_seconds()
-    if falta < 60:
+    if trocando:
+        falar(("Certo. " if velho else f"Não havia nenhum {tipo} marcado, então criei um. ") +
+              f"{'Mudei' if velho else 'Ficou'} para {dizer_quando(quando, agora).removeprefix('às ') if quando.date() != agora.date() else f'as {quando:%H:%M}'}.", pessoal=True)
+    elif tipo == "alarme" and falta >= 60:
+        falar(f"Certo. Alarme marcado {dizer_quando(quando, agora)}{'' if texto == 'Hora do alarme' else ': ' + texto}.", pessoal=True)
+    elif falta < 60:
         falar(f"Certo. Aviso em {round(falta)} segundos: {texto}.", pessoal=True)
     else:
         falar(f"Certo. Aviso {dizer_quando(quando, agora)}: {texto}.", pessoal=True)
@@ -991,35 +1089,96 @@ def falar_lembretes():
         for item in lembretes[:3]) + ".", pessoal=True)
 
 
-def cancelar_lembretes(todos, palavra):
-    """Cancela o último criado daquele tipo, ou todos os daquele tipo."""
+def cancelar_lembretes(todos, palavra, comando=""):
+    """Cancela o do horário citado ou o último criado daquele tipo; ou todos os daquele tipo."""
     tipo, lembretes = tipo_lembrete(palavra), ler_lembretes()
     achados = [item for item in lembretes if item.get("tipo", "lembrete") == tipo]
     if not achados:
         falar(f"Você não tem nenhum {tipo}.")
         return
+    agora = datetime.datetime.now()
+    hora = re.search(r"\b(?:das?|às|as) (.+)", comando)
+    if not todos and hora and horario_do_pedido("às " + hora[1], agora, "alarme")[0]:
+        achados = [item for item in achados if mesma_hora(item, "às " + hora[1], agora)]
+        if not achados:
+            falar(f"Não há nenhum {tipo} nesse horário.")
+            return
     sai = achados if todos else achados[-1:]
     salvar_lembretes([item for item in lembretes if item not in sai])
     falar(f"Cancelado: {', '.join(item['texto'] for item in sai[:3])}.", pessoal=True)
 
 
+TOQUE = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Media", "Alarm01.wav")
+DURACAO_ALARME = {"alarme": 180, "timer": 30}  # segundos tocando, se ninguém desligar
+PARAR_ALARME = re.compile(r"\b(?:par[ae]r?|parou|chega|deslig\w+|acordei|levantei|já vou|cala|silêncio|ok|tá bom|obrigad[oa]|valeu|quieto|cancel\w+)\b")
+alarme_tocando = None   # {"item", "ate"} enquanto o despertador toca
+alarme_soando = False   # o som está saindo agora: o microfone não deve ouvir
+
+
+def parar_alarme():
+    global alarme_tocando
+    tocava, alarme_tocando = alarme_tocando, None
+    return tocava is not None
+
+
+def quer_parar_alarme(comando):
+    return bool(PARAR_ALARME.search(comando)) and len(comando.split()) <= 6 and not CRIAR.search(comando)
+
+
+def tocar_alarme():
+    """Um toque de 3 segundos. Entre um e outro o Jarvis escuta se é para parar."""
+    global alarme_soando
+    atual = alarme_tocando
+    if not atual:
+        return False
+    if time.time() > atual["ate"]:
+        parar_alarme()
+        mostrar_barra("fim")
+        return False
+    if time.time() < atual.get("proximo", 0):
+        return False
+    mostrar_barra("lembrete", {**atual["item"], "tocando": True})
+    alarme_soando = True
+    try:
+        if os.path.exists(TOQUE):
+            winsound.PlaySound(TOQUE, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        else:
+            winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS | winsound.SND_ASYNC)
+        fim = time.time() + 3
+        while time.time() < fim and alarme_tocando and not (pesquisador and not pesquisador.janela.fila_comandos.empty()):
+            time.sleep(0.05)
+        winsound.PlaySound(None, 0)
+    except RuntimeError:
+        pass  # sem saída de som, o aviso ainda aparece na barra
+    finally:
+        alarme_soando = False
+    atual["proximo"] = time.time() + 4
+    return True
+
+
 def avisar_lembretes():
     """Chamada o tempo todo: avisa o que já passou da hora, até o que venceu com o Jarvis fechado."""
+    global alarme_tocando
     lembretes = ler_lembretes()
     vencidos = [item for item in lembretes if item["quando"] <= time.time()]
     if not vencidos:
         return
     salvar_lembretes([item for item in lembretes if item not in vencidos])
     for item in vencidos:
-        mostrar_barra("lembrete", item)
-        try:
-            winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS)
-        except RuntimeError:
-            pass  # sem saída de som, o aviso ainda aparece na barra
         atraso = time.time() - item["quando"] > 120
+        if item.get("tipo") in DURACAO_ALARME and not atraso:
+            alarme_tocando = {"item": item, "ate": time.time() + DURACAO_ALARME[item["tipo"]]}
+            tocar_alarme()
+        else:
+            mostrar_barra("lembrete", item)
+            try:
+                winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS)
+            except RuntimeError:
+                pass  # sem saída de som, o aviso ainda aparece na barra
         hora = f"{datetime.datetime.fromtimestamp(item['quando']):%H:%M}"
         falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"{com_tratamento('Senhor')}, {item['texto']}", na_barra=False, tom="alerta", pessoal=True)
-    mostrar_barra("fim")
+    if not alarme_tocando:
+        mostrar_barra("fim")
 
 
 def apertar(tecla, vezes=1):
@@ -1051,7 +1210,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, conti
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
-         "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)")
+         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)")
 
 
 def buscar_noticias(assunto=""):
@@ -1101,7 +1260,7 @@ PERGUNTA = (r"^(?:e |mas |então )?(?:quem|qual|quais|quant[oa]s?|quando|onde|ao
 # Perguntas que o próprio Jarvis responde, sem internet
 DO_JARVIS = (r"\bque horas (?:são|é)?(?: agora| aí| por favor)*$|\bque dia\b.*\bhoje\b|\bhoje é que dia\b|\bdata de hoje\b|"
              r"\bmeus?\b|\bminhas?\b|\blembretes?\b|\btarefas?\b|\bnotícias?\b|\bmanchetes?\b|\be-?mails?$|"
-             r"\bo que você (?:sabe|pode|consegue)\b|\bo (?:volume|som)$|\bhistórico\b|" + PEDIDO_CLIMA)
+             r"^(?!como\b|por ?qu).*\b(?:alarmes?|despertador)\b|\bo que você (?:sabe|pode|consegue)\b|\bo (?:volume|som)$|\bhistórico\b|" + PEDIDO_CLIMA)
 MUDA_RAPIDO = (r"\b(?:hoje|agora|atual|atualmente|últim[oa]s?|preço|custa|cotação|dólar|euro|bitcoin|placar|jogos?|resultado|"
                r"notícias?|aconteceu|acontecendo|ontem|amanhã|semana)\b")
 DEPENDE = r"\b(?:ele|ela|eles|elas|dele|dela|deles|delas|isso|isto|esse|essa|esses|essas|nele|nela|lá)\b|^(?:e|mas|então) "
@@ -1653,16 +1812,13 @@ def executar(comando):
     anotar = None if respondendo else re.search(ANOTAR, comando)
     concluir = None if respondendo else re.search(CONCLUIR, comando)
 
-    lembrar = None if respondendo else re.match(LEMBRAR, comando)
-    cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
+    cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
-    if not respondendo and (comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    if not respondendo and (comando_de_alarme(comando) or comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
-    elif lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
-        criar_lembrete(lembrar)
     elif cancelar:
-        cancelar_lembretes("todos" in comando or cancelar[1].endswith("s"), cancelar[1])
+        cancelar_lembretes("todos" in comando or cancelar[1].endswith("s"), cancelar[1], comando)
     elif re.search(r"^lembretes$|\bmeus lembretes\b|\b(?:quais|ver|lista\w*|mostr\w+)\b.*\blembretes\b", comando):
         falar_lembretes()
     elif re.search(r"\bvolume\b|\bmudo\b|\b(?:aument\w*|abaix\w*|diminu\w*) o som\b", comando) and not re.search(r"\bto(?:c|qu)", comando):
@@ -2101,7 +2257,7 @@ class Barra:
         self.tela.pack(fill="both", expand=True)
         self.ao_clicar, self.ao_encerrar = ao_clicar, ao_encerrar
         self.tela.bind("<Button-1>", self.clicou)
-        self.tela.bind("<Button-3>", lambda evento: self.esconder())
+        self.tela.bind("<Button-3>", lambda evento: (parar_alarme(), self.esconder()))
         self.estado, self.dados = None, None
         self.tamanho = self.alvo = (120, 8)
         self.some_em = None
@@ -2115,6 +2271,9 @@ class Barra:
         if any("encerrar" in self.tela.gettags(item) for item in self.tela.find_overlapping(evento.x, evento.y, evento.x, evento.y)):
             self.esconder()
             self.ao_encerrar()
+            return
+        if parar_alarme():
+            self.esconder()
             return
         linha = (evento.y - 36) // 54
         noticias = self.dados["lista"] if self.estado == "noticias" else []
@@ -2291,7 +2450,7 @@ class Barra:
     def pintar_lembrete(self, x1, x2, altura):
         hora = datetime.datetime.fromtimestamp(self.dados["quando"])
         self.reator(x1 + 44, altura / 2, 20)
-        self.tela.create_text(x1 + 84, 28, text=f"LEMBRETE  ·  {hora:%H:%M}", anchor="w", fill=AZUL,
+        self.tela.create_text(x1 + 84, 28, text=f"{self.dados.get('tipo', 'lembrete').upper()}  ·  {hora:%H:%M}" + ("  ·  clique para parar" if self.dados.get("tocando") else ""), anchor="w", fill=AZUL,
                               font=("Segoe UI", 9, "bold"))
         self.tela.create_text(x1 + 84, 52, text=encurtar(self.tela, self.dados["texto"], ("Segoe UI", 14, "bold"), x2 - x1 - 108),
                               anchor="w", fill=TEXTO, font=("Segoe UI", 14, "bold"))
@@ -2511,7 +2670,7 @@ class Janela:
         self.botao_calar = Botao(self.faixa, "Parar de falar", lambda: locutor and locutor.parar(), letra="#ffb4a8")
         self.botao_encerrar_fala = Botao(self.faixa, "Encerrar conversa", self.encerrar, letra="#ffb4a8")
         self.rotulo_voz = tk.Label(self.faixa, text="", anchor="w", font=("Segoe UI", 10), fg=AZUL, bg=FUNDO)
-        self.raiz.bind("<Escape>", lambda evento: locutor and locutor.parar())
+        self.raiz.bind("<Escape>", lambda evento: (parar_alarme(), locutor and locutor.parar()))
 
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
         self.conversa.pack(fill="both", expand=True)
@@ -3184,7 +3343,7 @@ def trabalhar(janela):
             microfone.__enter__()
             status("Ajustando o microfone, fique em silêncio...")
             preparar_escuta(reconhecedor, microfone,
-                            lambda: janela.ouvindo and not (locutor and locutor.estado in ("falando", "pausada")))
+                            lambda: janela.ouvindo and not (locutor and locutor.estado in ("falando", "pausada")) and not alarme_soando)
             reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
             falar(saudacao())
             print('(Diga "Jarvis" seguido do comando.)')
@@ -3207,6 +3366,7 @@ def trabalhar(janela):
             if locutor:
                 locutor.nova_vez()
             avisar_lembretes()
+            tocar_alarme()
             if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
                 seguir()
             if pesquisador.ignorou:
@@ -3226,11 +3386,13 @@ def trabalhar(janela):
                     mostrar_barra("fim")
                 status(pesquisador.etapa or ("Pode continuar, estou ouvindo..." if na_conversa else "Ouvindo... diga \"Jarvis\""))
                 frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1,
-                              ceder=lambda: not pesquisador.prontas.empty(), atento="conversa" if na_conversa else False)
+                              ceder=lambda: not pesquisador.prontas.empty(), atento="conversa" if na_conversa or alarme_tocando else False)
                 if not janela.ouvindo:
                     continue
                 chamado = re.search(NOME + "(.*)", frase)
-                if chamado:
+                if alarme_tocando and quer_parar_alarme(frase):  # para desligar o despertador não precisa do nome
+                    comando = frase
+                elif chamado:
                     comando = chamado.group(1)
                     falado = True
                     if not comando:  # pode ter sido só uma pausa depois do nome: espera um pouco antes de perguntar
@@ -3251,6 +3413,12 @@ def trabalhar(janela):
                     if na_conversa:
                         mostrar_barra("continuar")
                     continue
+            if comando and alarme_tocando:
+                parar_alarme()
+                if quer_parar_alarme(comando):
+                    falar("Alarme desligado.")
+                    mostrar_barra("fim")
+                    continue
             if comando:
                 if locutor:
                     locutor.nova_vez()
@@ -3258,7 +3426,8 @@ def trabalhar(janela):
                 mostrar_barra("pensando", comando)
                 pesquisador.falado, pesquisador.continuando = falado, continuando
                 # Se ele esperava o nome da música, depois vem música: nada de continuar ouvindo
-                conversando = falado and not aguardando_musica and not re.search(SEM_CONVERSA, comando)
+                conversando = falado and not aguardando_musica and (
+                    not re.search(SEM_CONVERSA, comando) or bool(re.search(r"\b" + TIPOS + r"\b", comando)))
                 ate, anterior = 0, comando
                 pesquisador.seguindo = False
                 if quer_encerrar(comando) or (continuando and not aguardando_musica and ENCERRAR.fullmatch(comando)):
