@@ -2,6 +2,7 @@
 # Instalar: py -3.12 -m pip install SpeechRecognition PyAudio pywin32
 # Rodar:    py -3.12 jarvis.py
 
+import ast
 import base64
 import audioop
 import collections
@@ -2233,6 +2234,8 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  coloca a voz do (nome)  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "que música é essa  ·  coloca (música) na fila  ·  toca músicas do (artista)  ·  toca o álbum (nome)",
+         "ganhei  ·  perdi  ·  como está o placar  ·  inicia o cronômetro  ·  cara ou coroa  ·  escolhe entre (isso) e (aquilo)",
+         "coloca leite na lista de compras  ·  minha lista de compras  ·  quanto é 15% de 230  ·  quantos dias faltam para o Natal",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
@@ -2912,6 +2915,10 @@ def comando_de_abrir(comando):
     except Exception as erro:
         print(f"Erro ao procurar programas: {erro}")
         return False
+    if not all(abrir) and (endereco := site_pedido(nome)):
+        falar(f"Abrindo {re.sub(r'^(?:o )?site (?:d[oa] )?', '', nome)}")
+        webbrowser.open(endereco)
+        return True
     if not all(abrir):
         if certeza or not achado[1].startswith("abr") or re.search(r"\b(?:navegador|youtube|google|whats ?app|zap|spotify)\b", nome):
             return False
@@ -4055,6 +4062,375 @@ def comando_de_memoria(comando):
     return True
 
 
+# ---------- Placar, listas, cronômetro, contas, sorteios e contagem de dias ----------
+ARQUIVO_PARTIDAS = os.path.join(PASTA, "partidas.json")  # vitórias e derrotas; só neste computador
+ARQUIVO_LISTAS = os.path.join(PASTA, "listas.json")      # só neste computador
+_ATE_VINTE = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10}
+_POLIDO = r"(?:(?:jarvis|aí|cara|mano|então|por favor|você|pode|me|eu|quero|queria|que|agora|e|ó|olha) )*"
+_JOGUEI = r"(?:partidas?|partidinhas?|jogos?|ranqueadas?|rankeadas?|rankeds?|x1|quedas?)"
+PARTIDA = re.compile(_POLIDO + r"(?:(?:marc|anot|registr|coloc|bot)\w* (?:aí )?(?:mais )?(?P<n1>um|uma|\d+|dois|duas|três|quatro|cinco|seis|sete|oito|nove|dez)? ?(?P<tipo>vitórias?|derrotas?)(?: (?:no|do) placar)?|"
+                     r"(?:(?:a gente|nós) )?(?P<fez>ganhei|ganhamos|ganhou|venci|vencemos|perdi|perdemos|perdeu)(?: (?:mais|outra|de novo|agora|aqui))*"
+                     rf"(?: (?P<n2>uma|essa|a|outra|mais uma|\d+|duas|três|quatro|cinco|seis|sete|oito|nove|dez))?(?: {_JOGUEI})?(?: (?:seguidas?|de novo|agora|aqui|hoje))*)"
+                     r"(?: (?:no|na|de|do) (?P<jogo>[\w' ]{2,25}?))?(?: (?:agora|aqui|cara|mano|porra|caralho|de novo|jarvis))*")
+PLACAR = re.compile(_POLIDO + r"(?:(?:como|quanto|qual|mostr\w+|fal\w+|diz|ver|vê) (?:é |está |tá |que )*)?(?:(?:o|a|meu|nosso) )*(?:placar|saldo (?:de )?(?:partidas|vitórias))(?: (?:das )?(?:minhas )?partidas)?(?: (?P<quando>.+?))?|"
+                    + _POLIDO + rf"quantas (?:{_JOGUEI} |vezes |vitórias |derrotas )?(?:eu |a gente )?(?:já )?(?:ganhei|perdi|joguei|venci|tenho|ganhamos|perdemos)(?: (?P<quando2>.+?))?")
+PERIODO = re.compile(r"(?:(?:de|da|do|essa|esse|nessa|nesse|desta|dessa|desse|no|na|em|hoje|semana|mês|total|geral|tudo|até|agora|sempre|partidas?|jogos?) ?)*")
+ZERAR_PLACAR = re.compile(_POLIDO + r"(?:zer|reinici|recomeç|limp)\w* (?:o |meu |esse )*placar")
+DESFAZER_PARTIDA = re.compile(_POLIDO + r"(?:desfaz\w*|apag\w*|tir\w*|remov\w*|cancel\w*) (?:a |o |essa |esse )*(?:últim[ao] )?(?:partida|resultado|vitória|derrota)(?: do placar)?")
+
+
+def ler_partidas():
+    try:
+        with TRAVA:
+            return [item for item in ler_gravado(ARQUIVO_PARTIDAS, json.loads) if isinstance(item, dict) and "quando" in item]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def salvar_partidas(lista):
+    with TRAVA:
+        gravar(ARQUIVO_PARTIDAS, json.dumps(lista[-5000:], ensure_ascii=False))
+
+
+def quantas(numero, um, varios):
+    return f"{'uma' if numero == 1 and um.endswith('a') else 'um' if numero == 1 else 'nenhuma' if not numero and um.endswith('a') else numero} {um if numero < 2 else varios}"
+
+
+def contar_partidas(lista, desde):
+    valem = [item for item in lista if item["quando"] >= desde and "venceu" in item]
+    vitorias = sum(bool(item["venceu"]) for item in valem)
+    return vitorias, len(valem) - vitorias
+
+
+def comeco_do_dia(agora):
+    """O dia de jogo vira às 6 da manhã, e não no meio da madrugada."""
+    return ((agora - datetime.timedelta(hours=6)).replace(hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(hours=6)).timestamp()
+
+
+def comando_de_placar(comando):
+    lista, agora = ler_partidas(), datetime.datetime.now()
+    if DESFAZER_PARTIDA.fullmatch(comando):
+        ultima = next((i for i in range(len(lista) - 1, -1, -1) if "venceu" in lista[i]), None)
+        if ultima is None:
+            falar("Não tem nenhuma partida anotada.")
+            return True
+        tirada = lista.pop(ultima)
+        salvar_partidas(lista)
+        falar(f"Certo, tirei a última {'vitória' if tirada['venceu'] else 'derrota'} do placar.")
+        return True
+    if ZERAR_PLACAR.fullmatch(comando):  # só marca onde recomeça: o total continua guardado
+        salvar_partidas(lista + [{"quando": agora.timestamp(), "zerou": True}])
+        falar("Pronto, placar zerado. O total geral continua guardado.")
+        return True
+    hoje = max([comeco_do_dia(agora)] + [item["quando"] for item in lista if item.get("zerou")])
+    if (achado := PLACAR.fullmatch(comando)) and PERIODO.fullmatch(quando := achado["quando"] or achado["quando2"] or ""):
+        if re.search(r"total|geral|tudo|sempre", quando):
+            desde, nome = 0, "No total, você"
+        elif "semana" in quando:
+            desde, nome = (agora - datetime.timedelta(days=7)).timestamp(), "Nos últimos 7 dias, você"
+        elif "mês" in quando:
+            desde, nome = (agora - datetime.timedelta(days=30)).timestamp(), "Nos últimos 30 dias, você"
+        else:
+            desde, nome = hoje, "Hoje você"
+        vitorias, derrotas = contar_partidas(lista, desde)
+        if not vitorias + derrotas:
+            falar("Nenhuma partida anotada nesse tempo. Quando terminar uma, diga: ganhei, ou perdi.")
+        else:
+            falar(f"{nome} tem {quantas(vitorias, 'vitória', 'vitórias')} e {quantas(derrotas, 'derrota', 'derrotas')}. "
+                  f"Aproveitamento de {round(100 * vitorias / (vitorias + derrotas))} por cento.")
+        return True
+    achado = PARTIDA.fullmatch(comando)
+    if not achado or (achado["fez"] and not re.search(rf"\b(?:{_JOGUEI}|mais|outra|de novo|seguidas?|uma|essa)\b|^(?:ganhei|ganhamos|perdi|perdemos|venci|vencemos)$|rocket", comando)):
+        return False
+    if achado["jogo"] and re.search(r"\b(?:loteria|bingo|sorteio|rifa|justiça|aposta|bicho|flamengo|vasco|hora|ônibus|mega)\b", achado["jogo"]):
+        return False
+    venceu = (achado["tipo"] or achado["fez"]).startswith(("vit", "ganh", "venc"))
+    numero = (achado["n1"] or achado["n2"] or "1").removeprefix("mais ")
+    numero = min(20, int(numero) if numero.isdigit() else _ATE_VINTE.get(numero, 1))
+    jogo = {"jogo": achado["jogo"]} if achado["jogo"] else {}
+    lista += [{"quando": agora.timestamp(), "venceu": venceu, **jogo} for _ in range(max(1, numero))]
+    salvar_partidas(lista)
+    vitorias, derrotas = contar_partidas(lista, hoje)
+    seguidas = 0
+    for item in reversed(lista):
+        if item.get("venceu") is not venceu:
+            break
+        seguidas += 1
+    placar = f"Hoje tá {vitorias} a {derrotas}{' pra você' if vitorias > derrotas else '' if vitorias == derrotas else ' contra'}."
+    if not jeito_de_amigo():
+        falar(f"Anotado. {quantas(vitorias, 'vitória', 'vitórias')} e {quantas(derrotas, 'derrota', 'derrotas')} hoje.".replace(". uma", ". Uma").replace(". nenhuma", ". Nenhuma"))
+    elif venceu:
+        falar(random.choice(("Aí sim, mestre do volante! ", "Boa, parceiro! ", "Tá jogando muito! ", "É disso que eu tô falando! ") if seguidas < 3 else
+                            (f"{seguidas} seguidas! Ninguém segura! ", f"Caralho, {seguidas} seguidas! Tá voando! ")).replace("mestre do volante", tratamento) + placar)
+    else:
+        falar(random.choice(("Faz parte, parceiro. ", "Acontece, a próxima é nossa. ", "Putz, essa doeu. ", "Relaxa, bora buscar. ") if seguidas < 3 else
+                            (f"{seguidas} derrotas seguidas, parceiro. Bebe uma água e respira antes da próxima. ", f"{seguidas} seguidas é foda. Dá uma pausa de cinco minutos. ")) + placar)
+    return True
+
+
+_LISTA = r"(?:a |à |minha |nossa |essa )*lista(?: (?:de|do|da|dos|das|pra|para o|para a) (?P<{0}>(?!reprodução|espera|tarefas?|lembretes?|alarmes?|comandos?|e-?mails?)[\w ]{{2,25}}?))?"
+NA_LISTA = re.compile(_POLIDO + r"(?:coloc|coloqu|bot|põe|adicion|anot|acrescent|inclu|pôr)\w* (?:aí )?(?:(?P<itens>.+?) (?:na|em|pra|para) (?:a )?" + _LISTA.format("nome") + r"|na " + _LISTA.format("nome2") + r"[:,]? (?P<itens2>.+?))(?: (?:por favor|aí|agora))*")
+VER_LISTA = re.compile(_POLIDO + r"(?:(?:o que|qual|quais|mostr\w+|l[êe]|ler|fal\w+|diz|ver|vê|abr\w+) (?:é |tem |está |tá |são |falta )*)?(?:na |n?a )?" + _LISTA.format("nome"))
+TIRAR_DA_LISTA = re.compile(_POLIDO + r"(?:tir|remov|apag|risc|já comprei|comprei|já peguei|peguei)\w* (?:o |a |os |as )?(?P<itens>.+?) d" + _LISTA.format("nome"))
+LIMPAR_LISTA = re.compile(_POLIDO + r"(?:limp|apag|esvazi|zer|exclu|delet)\w* (?:toda |tudo d)?" + _LISTA.format("nome") + r"(?: (?:toda|inteira))?")
+VOLTAR_LISTA = re.compile(_POLIDO + r"(?:volt|recuper|desfaz|restaur|traz)\w* (?:de volta )?" + _LISTA.format("nome"))
+
+
+def comando_de_lista(comando):
+    achados = [(acao, achado) for acao, padrao in (("volta", VOLTAR_LISTA), ("limpa", LIMPAR_LISTA), ("tira", TIRAR_DA_LISTA), ("poe", NA_LISTA), ("ve", VER_LISTA)) if (achado := padrao.fullmatch(comando))]
+    if not achados or re.search(r"\blista de (?:tarefas?|lembretes?|comandos?|reprodução)\b", comando):
+        return False
+    acao, achado = achados[0]
+    grupos = achado.groupdict()
+    nome = (grupos.get("nome") or grupos.get("nome2") or "compras").strip()
+    nome = "compras" if nome in ("mercado", "supermercado", "compra", "feira") else nome
+    try:
+        with TRAVA:
+            listas = ler_gravado(ARQUIVO_LISTAS, json.loads)
+        listas = listas if isinstance(listas, dict) else {}
+    except (OSError, ValueError):
+        listas = {}
+    itens = [item for item in listas.get(nome, []) if isinstance(item, str)]
+    partes = [re.sub(r"^(?:e|o|a|os|as|mais) (?=\w)", "", parte.strip(" .,")) for parte in re.split(r",| e ", grupos.get("itens") or grupos.get("itens2") or "") if parte.strip(" .,")]
+
+    def salvar():
+        with TRAVA:
+            gravar(ARQUIVO_LISTAS, json.dumps(listas, ensure_ascii=False, indent=1))
+
+    if acao == "poe":
+        novos = [parte for parte in partes if sem_enfeite(parte) not in {sem_enfeite(item) for item in itens}]
+        listas[nome] = itens + novos
+        salvar()
+        falar(f"Pronto. Coloquei {juntar(novos)} na lista de {nome}." if novos else f"Isso já está na lista de {nome}.", pessoal=True)
+    elif acao == "ve":
+        if itens:
+            print("\n".join(f"- {item}" for item in itens))
+        falar(f"Na lista de {nome} tem: {juntar(itens)}." if itens else f"A lista de {nome} está vazia. Diga, por exemplo: coloca leite na lista de {nome}.", pessoal=True)
+    elif acao == "tira":
+        saem = [item for item in itens if any(parecidos(parte, item) >= 0.8 or sem_enfeite(parte) in sem_enfeite(item).split() for parte in partes)]
+        if not saem:
+            falar(f"Não achei isso na lista de {nome}.")
+            return True
+        listas[nome] = [item for item in itens if item not in saem]
+        salvar()
+        falar(f"Pronto. Tirei {juntar(saem)}." + (f" Ainda {'falta' if len(listas[nome]) == 1 else 'faltam'} {len(listas[nome])}." if listas[nome] else " Acabou a lista."), pessoal=True)
+    elif acao == "limpa":
+        if not itens:
+            falar(f"A lista de {nome} já está vazia.")
+            return True
+        listas[nome], listas["apagada " + nome] = [], itens
+        salvar()
+        falar(f"Pronto, limpei a lista de {nome}. Se foi sem querer, diga: volta a lista de {nome}.")
+    else:
+        antiga = listas.pop("apagada " + nome, None)
+        if not antiga:
+            return False
+        listas[nome] = antiga + [item for item in itens if item not in antiga]
+        salvar()
+        falar(f"Pronto, a lista de {nome} voltou.")
+    return True
+
+
+CRONOMETRO = re.compile(_POLIDO + r"(?:(?P<liga>(?:inici|começ|comec|lig|dispar|zer|reinici|abr|coloc|bot|solt)\w*)|(?P<para>(?:par|pause?|encerr|termin|deslig|fech|trav)\w*)|(?:(?:quanto|como|ver|vê|mostr\w+|fal\w+)(?: (?:tempo|que|tem|é|deu|está|tá|marca\w*|marcou|no|na))*))? ?(?:(?:o|um|no|do) )?cronômetro(?: (?:aí|agora|por favor|está|tá|marca\w*|marcando))*")
+cronometro = None
+
+
+def dizer_duracao(segundos):
+    horas, resto = divmod(int(segundos), 3600)
+    minutos, segundos = divmod(resto, 60)
+    partes = [(horas, "hora"), (minutos, "minuto"), (segundos, "segundo")]
+    return juntar([f"{'uma' if valor == 1 and nome == 'hora' else 'um' if valor == 1 else valor} {nome}{'s' if valor > 1 else ''}" for valor, nome in partes if valor]) or "menos de um segundo"
+
+
+# Só números e contas: nada do que a pessoa fala é executado como programa
+CONTA = re.compile(_POLIDO + r"(?:quanto (?:é|dá|que é|que dá|fica|são)|calcul\w+|faz a conta(?: de)?|(?:qual|quais) (?:é )?(?:o )?resultado (?:de|da conta)?) (?P<conta>.+?)(?: (?:aí|por favor|jarvis))*")
+_TROCAS = ((r"(?<=\d)\.(?=\d{3}\b)", ""), (r"(?<=\d),(?=\d)", "."), (r"raiz (?:quadrada )?de (\d+(?:\.\d+)?)", r"(\1)**0.5"), (r"(\d+(?:\.\d+)?) ?(?:%|por cento) (?:de|do|da) ", r"(\1/100)*"), (r"(\d+(?:\.\d+)?) ?(?:%|por cento)", r"(\1/100)"),
+           (r"metade de ", "0.5*"), (r"o dobro de ", "2*"), (r"o triplo de ", "3*"), (r"\b(?:ao|elevado ao) quadrado\b", "**2"), (r"\b(?:ao|elevado ao) cubo\b", "**3"), (r"\belevad[oa] (?:a|à)\b", "**"), (r"\bdividido (?:por|para|pra)\b|÷|(?<=\d) por (?=\d)", "/"),
+           (r"\b(?:multiplicado por|vezes)\b|×|(?<=\d) ?x ?(?=\d)", "*"), (r"\bmais\b", "+"), (r"\bmenos\b", "-"))
+
+
+def calcular(conta):
+    """O resultado da conta falada, ou None se não for só uma conta."""
+    for nome, valor in _ATE_VINTE.items():
+        conta = re.sub(rf"\b{nome}\b", str(valor), conta)
+    for padrao, troca in _TROCAS:
+        conta = re.sub(padrao, troca, conta)
+    if not re.fullmatch(r"[\d.+\-*/() ]{3,80}", conta) or not re.search(r"\d ?\)?[+\-*/]", conta):
+        return None
+
+    def valor(no):
+        if isinstance(no, ast.Constant) and type(no.value) in (int, float):
+            return no.value
+        if isinstance(no, ast.UnaryOp) and isinstance(no.op, ast.USub):
+            return -valor(no.operand)
+        if isinstance(no, ast.BinOp):
+            a, b = valor(no.left), valor(no.right)
+            if isinstance(no.op, ast.Pow):
+                if abs(b) > 60 or abs(a) > 1e6:
+                    raise ValueError
+                return a ** b
+            return {ast.Add: a.__add__, ast.Sub: a.__sub__, ast.Mult: a.__mul__, ast.Div: lambda c: a / c}[type(no.op)](b) if type(a) is type(b) else \
+                {ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Mult: lambda: a * b, ast.Div: lambda: a / b}[type(no.op)]()
+        raise ValueError
+    try:
+        return valor(ast.parse(conta.strip(), mode="eval").body)
+    except ZeroDivisionError:
+        return "zero"
+    except (ValueError, KeyError, SyntaxError, TypeError, OverflowError, RecursionError):
+        return None
+
+
+def dizer_numero(valor):
+    if isinstance(valor, complex) or abs(valor) >= 1e15:
+        return None
+    casas = f"{round(valor, 2):,.2f}".rstrip("0").rstrip(".")
+    return ("" if abs(round(valor, 2) - valor) < 1e-9 else "cerca de ") + casas.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+SORTEAR_NUMERO = re.compile(_POLIDO + r"(?:sorte\w+|escolh\w+|fal\w+|diz|d[áê]|gera?) (?:um |aí )*número(?: (?:aleatório|qualquer))?(?: (?:de|entre) (\d+|um) (?:a|e|até) (\d+|dez|cem|mil))?")
+MOEDA = re.compile(_POLIDO + r"(?:(?:jog|lanç|tir|faz)\w* )?(?:(?:a|uma|um) )?(?:cara ou coroa|moeda(?: (?:pra|para) (?:o alto|cima))?)")
+DADO = re.compile(_POLIDO + r"(?:jog|rol|lanç)\w* (?P<n>um|dois|duas|três|o|os|\d)? ?dados?(?: de (?P<lados>\d+|dez|doze|vinte)(?: lados)?)?")
+ESCOLHER_ENTRE = re.compile(_POLIDO + r"(?:sorte\w+|escolh\w+|decid\w+)(?: (?:um|uma|aí|pra mim|para mim))* entre (?P<opcoes>.+)")
+
+_MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+_SEMANA = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+DATAS = {"natal": (25, 12), "véspera de natal": (24, 12), "ano novo": (1, 1), "réveillon": (31, 12), "virada": (31, 12), "dia dos namorados": (12, 6), "dia das crianças": (12, 10), "tiradentes": (21, 4), "dia do trabalho": (1, 5),
+         "dia do trabalhador": (1, 5), "independência": (7, 9), "halloween": (31, 10), "finados": (2, 11), "proclamação da república": (15, 11), "são joão": (24, 6), "dia da consciência negra": (20, 11)}
+FALTAM = re.compile(_POLIDO + r"(?:quant[oa]s? (?:dias?|tempo|semanas?) (?:é que )?(?:falta\w*|tem|até)|falta\w* quant[oa]s? (?:dias?|tempo|semanas?)|quanto falta) ?(?:(?:pra|para|pro|até) ?)?(?:(?:o|a|chegar|as|os) )*(?P<data>.+)")
+QUE_DIA_CAI = re.compile(_POLIDO + r"(?:(?:em )?que dia (?:da semana )?|quando )(?:é que )?(?:cai|é|vai ser|vai cair|será)(?: (?:o|a))* (?P<data>.+)")
+
+
+def pascoa(ano):
+    a, b, c = ano % 19, ano // 100, ano % 100
+    d = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    e = (32 + 2 * (b % 4) + 2 * (c // 4) - d - c % 4) % 7
+    f = d + e - 7 * ((a + 11 * d + 22 * e) // 451) + 114
+    return datetime.date(ano, f // 31, f % 31 + 1)
+
+
+def data_falada(texto, hoje):
+    """A próxima vez que a data acontece, ou None. "Meu aniversário" vem do que a pessoa pediu para lembrar."""
+    texto = re.sub(r"[ ?.!]+$", "", texto).removeprefix("dia ") if not re.match(r"dia d[aeo]s? ", texto) else re.sub(r"[ ?.!]+$", "", texto)
+    if re.fullmatch(r"(?:o )?meu aniversário|(?:eu )?fazer aniversário", texto):
+        texto = next((achado[1] for item in ler_memorias() if (achado := re.search(r"\b(?:meu aniversário|nasci|faço aniversário)\b.*?(\d{1,2}º? de [a-zç]+)", item["texto"].lower()))), "")
+    if texto in ("páscoa", "carnaval", "sexta-feira santa", "sexta feira santa", "corpus christi", "dia das mães", "dia dos pais", "black friday"):
+        for ano in (hoje.year, hoje.year + 1):
+            if texto in ("dia das mães", "dia dos pais"):
+                primeiro = datetime.date(ano, 5 if "mães" in texto else 8, 1)
+                dia = primeiro + datetime.timedelta(days=(6 - primeiro.weekday()) % 7 + 7)
+            elif texto == "black friday":
+                primeiro = datetime.date(ano, 11, 1)
+                dia = primeiro + datetime.timedelta(days=(3 - primeiro.weekday()) % 7 + 22)
+            else:
+                dia = pascoa(ano) + datetime.timedelta(days={"páscoa": 0, "carnaval": -47, "corpus christi": 60}.get(texto, -2))
+            if dia >= hoje:
+                return dia
+    semana = re.sub(r"[- ]feira$", "", texto)
+    if semana in _SEMANA:
+        return hoje + datetime.timedelta(days=(_SEMANA.index(semana) - hoje.weekday()) % 7 or 7)
+    if achado := re.fullmatch(r"(\d{1,2}|primeiro)º? de (\w+)(?: de (\d{4}))?|(\d{1,2})/(\d{1,2})", texto):
+        dia = 1 if achado[1] == "primeiro" else int(achado[1] or achado[4])
+        mes = _MESES.index(achado[2]) + 1 if achado[2] in _MESES else int(achado[5] or 0)
+        fixo = int(achado[3]) if achado[3] else None
+    elif texto in DATAS:
+        (dia, mes), fixo = DATAS[texto], None
+    else:
+        return None
+    for ano in ([fixo] if fixo else range(hoje.year, hoje.year + 9)):
+        try:
+            if (data := datetime.date(ano, mes, dia)) >= hoje or fixo:
+                return data
+        except ValueError:  # 29 de fevereiro
+            continue
+    return None
+
+
+def comandos_rapidos(comando):
+    """Respostas na hora, sem internet. Devolve False se não for nenhuma delas."""
+    global cronometro
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if re.search(r"\bme lembr", comando):
+        return False
+    if comando_de_lista(comando) or comando_de_placar(comando):
+        return True
+    if achado := CRONOMETRO.fullmatch(comando):
+        if achado["para"] and cronometro:
+            falar(f"Parei o cronômetro em {dizer_duracao(time.time() - cronometro)}.")
+            cronometro = None
+        elif achado["liga"]:
+            cronometro = time.time()
+            falar("Cronômetro rodando.")
+        elif cronometro:
+            falar(f"O cronômetro está em {dizer_duracao(time.time() - cronometro)}.")
+        else:
+            falar("O cronômetro está parado. Diga: inicia o cronômetro.")
+        return True
+    if achado := CONTA.fullmatch(comando):
+        valor = calcular(achado["conta"])
+        if valor == "zero":
+            falar("Dividir por zero não dá.")
+            return True
+        dito = dizer_numero(valor) if valor is not None else None
+        if dito is None:
+            return False
+        falar(f"Dá {dito}.")
+        return True
+    if MOEDA.fullmatch(comando):
+        falar(f"Deu {random.choice(('cara', 'coroa'))}!")
+        return True
+    if achado := DADO.fullmatch(comando):
+        lados = {"dez": 10, "doze": 12, "vinte": 20}.get(achado["lados"]) or min(1000, max(2, int(achado["lados"] or 6)))
+        numero = {"dois": 2, "duas": 2, "os": 2, "três": 3}.get(achado["n"]) or (int(achado["n"]) if (achado["n"] or "").isdigit() else 1)
+        caiu = [random.randint(1, lados) for _ in range(max(1, numero))]
+        falar(f"Deu {juntar([str(valor) for valor in caiu])}{f', total {sum(caiu)}' if len(caiu) > 1 else ''}.")
+        return True
+    if achado := SORTEAR_NUMERO.fullmatch(comando):
+        menor, maior = ({"um": 1, "dez": 10, "cem": 100, "mil": 1000}.get(valor) or int(valor) for valor in (achado[1] or "1", achado[2] or "100"))
+        falar(f"Deu {random.randint(min(menor, maior), max(menor, maior))}.")
+        return True
+    if achado := ESCOLHER_ENTRE.fullmatch(comando):
+        opcoes = [parte.strip(" .,") for parte in re.split(r",| e | ou ", achado["opcoes"]) if parte.strip(" .,")]
+        if len(opcoes) < 2:
+            return False
+        falar(f"Escolho {random.choice(opcoes)}.")
+        return True
+    achado = FALTAM.fullmatch(comando) or QUE_DIA_CAI.fullmatch(comando)
+    if achado:
+        hoje = datetime.date.today()
+        data = data_falada(achado["data"], hoje)
+        if not data:
+            if "meu aniversário" in achado["data"]:
+                falar("Ainda não sei quando é. Diga, por exemplo: lembra que meu aniversário é 10 de maio.")
+                return True
+            return False
+        dias, semana = (data - hoje).days, _SEMANA[data.weekday()] + ("-feira" if data.weekday() < 5 else "")
+        quando = f"{data.day if data.day > 1 else 'primeiro'} de {_MESES[data.month - 1]}"
+        if "dia de hoje" in comando or achado["data"].strip() in ("hoje", "amanhã"):
+            return False
+        falar("É hoje!" if not dias else f"É amanhã, {semana}." if dias == 1 else
+              f"{'Faltam' if dias > 0 else 'Já passaram'} {abs(dias)} dias. Cai {'numa' if data.weekday() < 5 else 'num'} {semana}, {quando}." if dias > 0 else f"Já passaram {-dias} dias.")
+        return True
+    return False
+
+
+# ---------- Sites ----------
+SITES = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
+         "twitter": "https://x.com", "x": "https://x.com", "gmail": "https://mail.google.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com", "chat gbt": "https://chatgpt.com", "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
+         "prime video": "https://www.primevideo.com", "disney plus": "https://www.disneyplus.com", "globoplay": "https://globoplay.globo.com", "globo": "https://www.globo.com", "ge": "https://ge.globo.com", "globo esporte": "https://ge.globo.com", "github": "https://github.com",
+         "mercado livre": "https://www.mercadolivre.com.br", "amazon": "https://www.amazon.com.br", "shopee": "https://shopee.com.br", "reddit": "https://www.reddit.com", "google maps": "https://www.google.com/maps", "maps": "https://www.google.com/maps", "mapa": "https://www.google.com/maps",
+         "google drive": "https://drive.google.com", "drive": "https://drive.google.com", "tradutor": "https://translate.google.com", "google tradutor": "https://translate.google.com", "ifood": "https://www.ifood.com.br", "crunchyroll": "https://www.crunchyroll.com", "youtube music": "https://music.youtube.com",
+         "rocket league tracker": "https://rocketleague.tracker.network", "tracker": "https://rocketleague.tracker.network", "pinterest": "https://www.pinterest.com", "wikipedia": "https://pt.wikipedia.org", "max": "https://www.max.com", "hbo": "https://www.max.com"}
+
+
+def site_pedido(nome):
+    """Endereço do site, pelos nomes conhecidos ou dito por extenso ("globo ponto com"). None se não for site."""
+    nome = re.sub(r"^(?:(?:o|a) )?(?:site|página) (?:(?:do|da|de|o|a) )?", "", nome.lower().strip())
+    if endereco := SITES.get(nome) or SITES.get(sem_enfeite(nome)):
+        return endereco
+    endereco = re.sub(r" ?\bponto\b ?", ".", nome).replace(" ", "")
+    return "https://" + endereco if re.fullmatch(r"(?:[a-z0-9-]{2,40}\.){1,3}(?:com|net|org|gg|tv|io|br|dev|app)", endereco) else None
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -4073,7 +4449,7 @@ def executar(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (mais_do_spotify(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (mais_do_spotify(comando) or comandos_rapidos(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass

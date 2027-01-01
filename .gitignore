@@ -30,3 +30,7 @@ ajustes.json*
 som.json
 
 *.novo
+
+# Placar e listas do usuario
+partidas.json*
+listas.json*
