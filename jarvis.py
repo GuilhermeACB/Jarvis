@@ -2434,7 +2434,7 @@ ASSUNTOS = (
     ("Contas, datas e notícias", ("quanto é (conta)", "quantos dias faltam para (data)", "que horas são", "previsão do tempo", "notícias", "cotação do dólar")),
     ("Computador", ("volume (número)", "brilho em (número)", "grava a tela", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
                     "desliga o computador", "desliga o computador quando o jogo fechar", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
-    ("Voz", ("coloca a voz do Marcelo", "coloca a voz do Alistair", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
+    ("Voz", ("coloca a voz do Animado", "coloca a voz do Grave", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
     ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "faz uma cópia dos meus dados")))
 DICAS = ("Com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome.", "Depois da resposta, continue falando sem dizer meu nome.", "Dá para pedir duas coisas juntas: abre a Steam e toca um rock.")
 AJUDA = tuple(linha for assunto, comandos in ASSUNTOS for linha in (assunto.upper(), "  " + "  ·  ".join(comandos))) + ("DICAS", *("  " + dica for dica in DICAS))
@@ -2572,7 +2572,7 @@ def comando_de_organizacao(comando):
 # O cartão no topo da tela: cabe só o principal; a lista inteira vai para a janela
 AJUDA_CURTA = ("qualquer pergunta, ou só bater papo", "toca (música)  ·  toca uma do seu gosto  ·  pausa", "que música é essa  ·  coloca (música) na fila", "abre (programa, jogo ou site)  ·  fecha (programa)",
                "me acorda às 7  ·  me lembra de (algo) às 15 horas", "anota (tarefa)  ·  coloca leite na lista de compras", "ganhei  ·  perdi  ·  como está o placar", "quanto é 15% de 230  ·  quantos dias faltam pro Natal",
-               "previsão do tempo  ·  notícias  ·  meus e-mails", "modo jogo  ·  como está o PC  ·  olha a minha tela", "lembra que (algo)  ·  o que você sabe sobre mim", "coloca a voz do Marcelo  ·  menos eco  ·  volume 40", "som alto? aperte Ctrl + Alt + J e fale")
+               "previsão do tempo  ·  notícias  ·  meus e-mails", "modo jogo  ·  como está o PC  ·  olha a minha tela", "lembra que (algo)  ·  o que você sabe sobre mim", "coloca a voz do Animado  ·  menos eco  ·  volume 40", "som alto? aperte Ctrl + Alt + J e fale")
 
 
 def buscar_noticias(assunto=""):
@@ -3042,13 +3042,15 @@ class Pesquisador:
 
 
 # Como o microfone costuma escrever os nomes das vozes
-NOMES_DAS_VOZES = {"alistair": r"alist[ae]i?r|alist[ae]r|a?listér|ali ?ster|a lista(?: aí)?|lista(?: aí)?|alistar|britânico|inglês", "marcelo": r"marcell?o", "otávio": r"ot[áa]vio|coroa(?: da sinuca)?|velho"}
+NOMES_DAS_VOZES = {"animado": r"animad[oa]", "dash": r"d[aeé]s?h|d[aeé]sh?i?", "expressivo": r"expressiv[oa]", "locutor": r"locutor(?: de propaganda)?|propaganda",
+                   "grave": r"(?:mais )?grave", "fernando will": r"fernando(?: (?:will?|uil|vil|o?uill?))?", "alex": r"[aá]le(?:x|ks|cs)", "veterano": r"veteran[oa]",
+                   "otávio": r"ot[áa]vio|coroa(?: da sinuca)?|velho"}
 VOZ_PEDIDA = re.compile(r"(?:(?:por favor|jarvis|agora|você|pode|quero|queria|que|eu|então|cara) )*(?:(?:troc|mud|coloc|coloqu|bot|põe|us|volt|deix|fal)\w* )?(?:(?:a|de|sua|tua|pra|para|com|na|o) )*"
                         r"voz (?:(?:do|de|da|para|pra|pro|a|o) )*(.+?)(?: (?:por favor|agora|de novo|aí|jarvis))*")
 
 
 def voz_pedida(comando):
-    """"Coloca a voz do Marcelo": devolve o código da voz, ou None se não for isso."""
+    """"Coloca a voz do Animado": devolve o código da voz, ou None se não for isso."""
     achado = VOZ_PEDIDA.fullmatch(" ".join(comando.split()).strip(" .,!?"))
     if not achado:
         return None
@@ -6323,7 +6325,7 @@ class Janela:
         """O que fica no menu Ajustes, por assunto."""
         fazer = lambda *itens: tuple(item and (item[0], lambda pedido=item[1]: self.pedir(pedido)) for item in itens)
         return (("Voz e jeito de falar", fazer(
-                    ("Voz do Marcelo", "coloca a voz do Marcelo"), ("Voz do Alistair", "coloca a voz do Alistair"), ("Voz do coroa da sinuca", "coloca a voz do coroa"), None,
+                    ("Voz do Animado", "coloca a voz do Animado"), ("Voz do Grave", "coloca a voz do Grave"), ("Voz do coroa da sinuca", "coloca a voz do coroa"), None,
                     ("Mais eco", "mais eco"), ("Menos eco", "menos eco"), ("Sem eco", "tira o eco"), None,
                     ("Falar mais devagar", "fala mais devagar"), ("Falar mais rápido", "fala mais rápido"), None,
                     ("Jeito de amigo", "seja mais resenha"), ("Jeito formal", "fala mais formal"), ("Como ele me chama", "meus apelidos")) + (None, ("Mais opções de voz...", self.configurar_voz))),

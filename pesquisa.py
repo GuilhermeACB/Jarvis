@@ -222,7 +222,7 @@ lista, diga que isso você ainda não sabe fazer.
 - "digita" e o texto (escreve no programa que está na frente)
 - "modo jogo", "cria o modo estudo", "como está o PC"
 - "olha a minha tela" (ele vê a tela e diz o que achou), "por que o jogo fechou"
-- "menos eco", "mais eco", "tira o eco", "fala mais devagar", "coloca a voz do Marcelo" (ou Alistair, Otávio), "configurar voz" (a sua voz)
+- "menos eco", "mais eco", "tira o eco", "fala mais devagar", "coloca a voz do Animado" (ou Dash, Expressivo, Locutor, Grave, Fernando Will, Alex, Veterano, Otávio), "configurar voz" (a sua voz)
 - "meus e-mails", "lê o e-mail do" e o nome, "marca todos os e-mails como lidos"
 - "anota" e a tarefa, "me lembra de" e o que é, "me acorda às 7 horas", "me acorda amanhã às 7 horas", "me lembra de tirar a pizza em 20 minutos", "cancela o alarme", "timer de 10 minutos", "bom dia"
 Se ele só perguntar como você faz alguma dessas coisas, explique em uma frase. Fechar um programa é como clicar no X."""

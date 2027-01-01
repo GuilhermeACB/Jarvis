@@ -42,7 +42,7 @@ PADRAO = {
     "provedor": "gratis",            # "gratis", "fish" ou "elevenlabs"
     "voz_gratis": "antonio-grave",
     "voz_eleven": "",
-    "voz_fish": "0138ed30065947039a2bb976fbc2b3ac",
+    "voz_fish": "0be7a95f81df42419fa94fc6b6bf5fe9",
     "modelo_eleven": "eleven_flash_v2_5",
     "velocidade": 0.92,
     "volume": 1.0,
@@ -64,19 +64,17 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
 }
 # Jeito fixo de uma voz, somado à emoção da frase. O código da voz vem antes do "#".
-ESTILOS_FISH = {"coroa": "elderly man, raspy, slow", "filme": "calm, refined AI butler, composed, dry wit"}
-VOZES_FISH = {  # as sete primeiras são da própria Fish Audio, e não cópia de alguém
-    "0a51cbb085be4933b620ab9bfa6964ca#filme": "Marcelo, calmo, estilo filme",
-    "9a3a69c63dbc4774ac41b03945229dc8#filme": "Alistair, britânico, estilo filme",
+ESTILOS_FISH = {"coroa": "elderly man, raspy, slow"}
+VOZES_FISH = {  # narradores públicos da Fish Audio, um para cada estilo das vozes de rankingvozes.com.br (não são as mesmas vozes)
+    "39ba7b1ab5d44e5dab4ab09d6a0354ad": "Animado, jovem e energético",
+    "95cb1b526bca44299362f7a719cb0b65": "Dash, jovem e claro",
+    "f1828be24b8049d58f2e74f79104932b": "Expressivo, alegre e caloroso",
+    "df1fa6d2ae194b3ebcbae60df48fde35": "Locutor, confiante, de propaganda",
+    "0be7a95f81df42419fa94fc6b6bf5fe9": "Grave, profundo e firme",
+    "d0e8a87bcf674fa092d458f2af4f4900": "Fernando Will, de contar histórias",
+    "4b02d057165c4798b0ceba194b765e90": "Alex, jovem e direto",
+    "b59c8403f2354d46ba0003589b947316": "Veterano, mais velho e calmo",
     "7867cd0921824c0fafad69768d111b96#coroa": "Otávio, coroa da sinuca",
-    "98829894c10249a3bc3918f20d718858": "André, 40 anos, de boa",
-    "2607a41f6f0c4a8bb12cae5f84e1fc64": "Caio, jovem e brincalhão",
-    "b3a986e628a2415796b56c34479f3bc5": "Samuel, jovem e tranquilo",
-    "0ffee1af32254090b3630823baade12b": "Rafael, jovem e animado",
-    "0138ed30065947039a2bb976fbc2b3ac": "William Silva, grave e sereno",
-    "6330b9dbceac436a80f24b3f4440d75a": "Samuka, profundo",
-    "57392b49b51147af91982783119e238e": "Ricardo Riko, calmo e pausado",
-    "d0e8a87bcf674fa092d458f2af4f4900": "Fernando Will, expressivo",
 }
 AMOSTRA = "E aí, beleza? Essa é a minha voz. Pô, ficou maneiro demais! Bora testar?"
 
