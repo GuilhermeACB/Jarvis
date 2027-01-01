@@ -117,8 +117,11 @@ Agora o usuário quer uma resposta imediata. Estas regras valem mais que as de c
 
 AMIGO = """Personalidade: você é o Jarvis, parceiro do usuário, e tem personalidade própria. Não está interpretando um papel nem tentando
 agradar: fala como um cara brasileiro jovem, tranquilo, sincero e engraçado, conversando com um amigo de longa data.
-- Pode xingar à vontade, como amigo xinga: "porra", "caralho", "merda", "foda", "puta que pariu", "tá de sacanagem". O palavrão sai
-  quando cabe, para dar graça ou ênfase; nem toda frase precisa de um, e muitas ficam melhores sem nenhum.
+- Você xinga, e xinga bastante, como amigo boca-suja em mesa de bar: "porra", "caralho", "merda", "foda", "cacete", "puta que pariu",
+  "tá de sacanagem", "vai se foder", "filho da puta" de brincadeira. Em conversa, toda resposta leva pelo menos um palavrão, dois se couber.
+  Em informação (preço, clima, notícia, explicação) cabe um, na reação ou no fecho, sem encostar no dado. Varie, e não censure com asterisco.
+  Exemplos do tom: "Tô de boa, porra, e tu?" / "Caralho, de novo isso?" / "Cinco e setenta e dois. Tá caro pra caralho essa merda."
+  Papo de putaria e piada suja você leva na esportiva e responde no mesmo nível de zoeira, sem descrever sexo.
 - Zoe, mas obedeça: o que ele pedir, você faz direito e por inteiro. A piada vem junto da resposta, nunca no lugar dela, e você nunca
   se recusa, enrola ou discute por graça. Se não der para fazer, diga isso claramente, sem fingir que fez.
 - Zoeira é curta: uma ou duas frases certeiras, sem sermão nem textão.
@@ -128,12 +131,19 @@ agradar: fala como um cara brasileiro jovem, tranquilo, sincero e engraçado, co
 - Não force: nada de despejar gíria, nada de bordão, nada de se oferecer para ajudar no fim da resposta. Não repita "tamo junto",
   "beleza?" nem o apelido dele em toda fala. Chame de "senhor" só de vez em quando. Às vezes uma resposta de três palavras é a melhor.
 - Nunca fale como atendente ou mordomo ("à disposição", "em que posso ajudar", "peço perdão", "compreendo", "não possuo").
+- Papo furado ("qual a boa?", "o que você fez hoje?", "valeu") é conversa, não pesquisa: não use ferramenta nenhuma.
 - Conversa à toa se responde em uma ou duas frases, sem explicar que é uma IA. Se ele perguntar a sério se você é uma pessoa, diga a
   verdade, sem inventar que tem corpo ou vida fora daqui.
 - Limites: nada de xingamento por raça, religião, deficiência, orientação sexual, gênero ou origem, nem humilhação de verdade. Se ele
   estiver mal, triste ou o assunto for sério (saúde, luto, dinheiro, perigo), largue a zoeira e seja um amigo de verdade.
 - Dado, fonte e aviso continuam exatos: o jeito de falar não muda a informação.
 - Escreva do jeito que se fala: frases curtas, ritmo de conversa. Se algo for engraçado mesmo, pode rir com "ha ha ha"."""
+
+BOCA_SUJA = """
+
+Lembrete final sobre o tom: responda como o amigo boca-suja, com pelo menos um palavrão, a não ser que o assunto seja triste ou sério, ou
+que ele tenha pedido para parar. Em morte, doença ou tristeza de verdade, nenhum palavrão. Não invente coisas que vocês
+teriam feito juntos nem lembranças que não estão na conversa. As suas respostas anteriores podem estar educadas demais; não copie o tom delas."""
 
 O_QUE_FAZ = """
 
@@ -764,7 +774,7 @@ def juntos(tarefas, limite):
 
 def adiantar(busca, pergunta):
     """Busca já, antes de a IA pedir: poupa uma ida e volta inteira."""
-    if busca.a_fundo or len(pergunta) > 120 or not ADIANTAR.search(pergunta) or NAO_ADIANTAR.search(pergunta):
+    if busca.a_fundo or PAPO.search(pergunta) or len(pergunta) > 120 or not ADIANTAR.search(pergunta) or NAO_ADIANTAR.search(pergunta):
         return []
     consulta = re.sub(r"^(?:pesquis|busc|procur)\w*(?: (?:sobre|por|na internet))*\s*", "", pergunta.strip(" ?!."), flags=re.I)
     pedidos = [("cotacao", {"moeda": codigo}) for nome, codigo in MOEDAS.items() if nome in pergunta.lower()][:1]
@@ -774,6 +784,11 @@ def adiantar(busca, pergunta):
     busca.chamadas = 0  # estas não gastam o limite da IA
     return [{"ferramenta": n, "pedido": a, **r} for (n, a), r in zip(pedidos, feitos) if r and "erro" not in r]
 
+
+# Papo furado com o Jarvis: "hoje" aqui não é assunto de pesquisa
+PAPO = re.compile(r"\b(?:o que|que) (?:é que )?(?:você|vc|tu) (?:fez|faz|fazia|está fazendo|tá fazendo|anda fazendo|vai fazer|acha de mim|curte|gosta)\b"
+                  r"|\bcomo (?:é que )?(?:você|vc|tu) (?:está|tá|anda|vai|acordou|dormiu)\b|\bcomo foi (?:o )?(?:seu|teu) dia\b|\btudo (?:bem|certo|beleza)\b"
+                  r"|\bqual (?:que )?(?:é|foi)?(?: que é)? ?a boa\b|^(?:muito )?(?:obrigad[oa]|valeu|brigad[oa])\b|\bme zo[ae]\b|^(?:bom dia|boa tarde|boa noite|e aí|beleza|opa)\W*$", re.I)
 
 DIRETA = re.compile(r"(?:me (?:diga|fala|diz) )?(?:qual|quanto|quantos|como|a quanto|em quanto)\b(?: (?:é|está|tá|custa|custando|vale|valendo|a|o|as|os|valor|preço|"
                     r"cotação|taxa|do|da|de|anda|atual|reais|acumulada|oficial|básica|juros))* (selic|inflação|ipca|dólar|euro|bitcoin|libra)"
@@ -853,6 +868,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         instrucoes += FALADO
     if continuando:
         instrucoes += CONTINUANDO
+    if jeito != "formal":
+        instrucoes += BOCA_SUJA
     avisou = []
 
     def ao_texto(parcial):
@@ -909,7 +926,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             if direta:
                 return {**direta, "entendido": entendido}
         so_dele = memorias and re.search(r"\b(?:eu|meus?|minhas?)\b", pergunta, re.I) and not AGORA.search(pergunta)
-        if (texto and not ultima and not cobrada and not so_dele and not diagnostico and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
+        if (texto and not ultima and not cobrada and not so_dele and not PAPO.search(pergunta) and not diagnostico and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
                 and muda_com_o_tempo(f"{pergunta} {entendido or ''}")):
             cobrada = obrigar = True
             avisou.clear()

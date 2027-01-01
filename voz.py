@@ -510,12 +510,13 @@ class ElevenLabs:
 # Emoção de cada frase: o primeiro padrão que combinar vale. A Fish Audio lê o que está entre colchetes como direção, sem falar.
 EMOCOES = tuple((re.compile(padrao, re.I), direcao) for padrao, direcao in (
     (r"\bsinto muito\b|\bmeus sentimentos\b|\bluto\b|\bfaleceu\b|\bmorreu\b|\bbarra pesada\b|\bdesabafar\b", "gentle, compassionate"),
+    (r"^(?:porra|caralho), (?:não|falta|essa eu)|^puta merda|^essa merda", "frustrated, casual"),
     (r"^atenção\b|\bperigo|\bcuidado\b|\bemergência\b|o que não estiver salvo se perde", "serious"),
     (r"\b(?:ha){2,}|\b(?:he){2,}|\bk{3,}", "laughing"),
     (r"\bfoi mal\b|^ih\b|^pô, (?:não|essa eu)|\bque pena\b|\binfelizmente\b|^ó, falta\b|aí tu me fode", "apologetic, casual"),
     (r"\bt(?:á|a) (?:surdo|de sacanagem)|preguiçoso|folgado|me devendo|vida boa|\btu é (?:ruim|burro|foda)|\bfala, porra", "teasing, playful"),
-    (r"\bbora\b|solta o som|\bbrab[ao]\b|^aí sim|^boa!|\bdemais!|\bmaneir|é pra já|\bparabéns\b|\buhu|\bshow\b", "excited"),
-    (r"^(?:fala|e aí|opa|valeu|falou|tamo junto|é nóis|demorou|fechou|beleza|suave|prontinho|feito|tá na mão|bom dia|boa tarde|boa noite)\b", "cheerful, friendly"),
+    (r"\bbora\b|essa é foda|^aí sim|solta o som|\bbrab[ao]\b|^aí sim|^boa!|\bdemais!|\bmaneir|é pra já|\bparabéns\b|\buhu|\bshow\b", "excited"),
+    (r"^(?:fala|diz aí|manda|qual foi|e aí|opa|valeu|falou|tamo junto|é nóis|demorou|fechou|beleza|suave|prontinho|feito|tá na mão|bom dia|boa tarde|boa noite)\b", "cheerful, friendly"),
     (r"^(?:ué|nossa|caramba|sério|eita|caraca)\b", "surprised")))
 
 
