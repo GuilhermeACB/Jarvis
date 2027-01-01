@@ -8,6 +8,7 @@ import collections
 import ctypes
 import datetime
 import email
+import difflib
 import hashlib
 import json
 import math
@@ -25,6 +26,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -89,7 +91,7 @@ def com_tratamento(frase):
 # Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
 # Só elas: textos com dados seus (e-mails, tarefas) nunca ficam guardados.
 FRASES_FIXAS = frozenset((
-    "Sem microfone. Digite os comandos.", "Qual música, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
+    "Sem microfone. Digite os comandos.", "Qual música, senhor?", "Qual playlist, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
     "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube", "Abrindo o Google", "Abrindo o bloco de notas",
     "Abrindo a calculadora", "Nenhum e-mail novo.", "Sua lista está vazia.", "Você não tem lembretes.",
     "Não encontrei essa tarefa.", "Pesquisa interrompida.", "Assunto encerrado. Podemos começar de novo.",
@@ -331,7 +333,7 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
 # ---------- Conversa contínua ----------
 CONVERSA = 12  # segundos ouvindo sem precisar do nome, depois de cada resposta
 # Depois destes pedidos o som é da música ou do vídeo, e não do usuário
-SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|spotify|youtube|pausa|pausar|pause|continu\w+|"
+SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|play ?lists?|spotify|youtube|pausa|pausar|pause|continu\w+|"
                 r"próxima|pula|pular)\b")
 GENTILEZA = r"(?:(?:não|é|ok|está|certo|muito|beleza|então|tudo|bem|bom|ah|perfeito|legal|por enquanto|era|jarvis)[, ]+)*"
 AGRADECER = re.compile(GENTILEZA + r"(?:obrigad[oa]|valeu|(?:é )?só isso|mais nada|nada não)"
@@ -466,7 +468,8 @@ def tocar_musica(nome):
 ARQUIVO_ID = os.path.join(PASTA, "spotify.txt")
 ARQUIVO_TOKEN = os.path.join(PASTA, "spotify_token.json")
 REDIRECIONAMENTO = "http://127.0.0.1:8888/callback"
-aguardando_musica = False
+aguardando_musica = False  # True: esperando o nome da música; "playlist": o da playlist
+VER_PLAYLISTS = "playlist-read-private playlist-read-collaborative"  # para achar também as playlists do usuário
 
 
 def pedir_token(dados):
@@ -505,7 +508,7 @@ def autorizar(client_id):
         servidor.timeout = 5
         webbrowser.open("https://accounts.spotify.com/authorize?" + urllib.parse.urlencode({
             "client_id": client_id, "response_type": "code", "redirect_uri": REDIRECIONAMENTO,
-            "scope": "user-read-playback-state user-modify-playback-state", "state": estado,
+            "scope": "user-read-playback-state user-modify-playback-state " + VER_PLAYLISTS, "state": estado,
             "code_challenge_method": "S256", "code_challenge": desafio}))
         limite = time.time() + 120
         while not recebido and time.time() < limite:
@@ -580,6 +583,96 @@ def tocar_spotify(nome):
         falar(f"Tocando {faixas[0]['name']}, de {faixas[0]['artists'][0]['name']}")
         api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho),
                     {"uris": [faixas[0]["uri"]]})
+    except Exception as erro:
+        print(f"Erro no Spotify: {erro}")
+        falar("Não consegui tocar no Spotify.")
+
+
+PLAYLIST = r"\b(?:play ?lists?|pl[ae]y ?listes?|pleilistes?)\b"
+pediu_permissao = False
+
+
+def nome_da_playlist(comando):
+    """Devolve (nome, se é uma do próprio usuário)."""
+    minha = bool(re.search(r"\bminhas? (?:\w+ )?" + PLAYLIST[2:], comando))
+    nome = re.split(PLAYLIST, comando, maxsplit=1)[-1]
+    nome = re.sub(r"\b(?:no|do|pelo) spotify\b|\b(?:pra|para) (?:mim|eu ouvir|tocar)\b|\bpor favor\b|\baí\b", " ", nome)
+    nome = re.sub(r"^\s*(?:(?:que (?:se )?chama|chamada|com o nome(?: de)?|de nome|minha) )+", "", " ".join(nome.split()) + " ")
+    return nome.strip(" .,!?"), minha
+
+
+def sem_enfeite(texto):
+    """Só letras e números, sem acento, para comparar nomes."""
+    texto = "".join(c for c in unicodedata.normalize("NFKD", texto.lower()) if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[a-z0-9]+", texto))
+
+
+def escolher_playlist(nome, lista):
+    """A playlist com o nome mais parecido, ou None."""
+    pedido = sem_enfeite(nome)
+    pedidos = {pedido, re.sub(r"^(?:de|do|da|dos|das|com|a|o) ", "", pedido)} - {""}
+    melhor, nota = None, 0.74
+    for item in lista:
+        titulo = sem_enfeite(item["name"])
+        for p in pedidos:
+            esta = 2 if p == titulo else 1 if set(p.split()) <= set(titulo.split()) else difflib.SequenceMatcher(None, p, titulo).ratio()
+            if titulo and esta > nota:
+                melhor, nota = item, esta
+    return melhor
+
+
+def minhas_playlists():
+    """As playlists da conta. Na primeira vez pede a permissão, no navegador. None se não puder ver."""
+    global pediu_permissao
+    try:
+        token_spotify()
+        with open(ARQUIVO_TOKEN, encoding="utf-8") as arquivo:
+            pode = "playlist-read-private" in json.load(arquivo).get("scope", "")
+        if not pode:
+            if pediu_permissao:
+                return None
+            pediu_permissao = True  # uma vez só por abertura, para não incomodar
+            falar("Para ver suas playlists, preciso da sua permissão. Aceite na página que abri no navegador.")
+            with open(ARQUIVO_ID, encoding="utf-8-sig") as arquivo:
+                autorizar(arquivo.read().strip())
+        lista = []
+        for pagina in range(4):
+            parte = api_spotify("GET", f"/me/playlists?limit=50&offset={pagina * 50}")
+            lista += [item for item in parte.get("items", []) if item]
+            if not parte.get("next"):
+                break
+        return lista
+    except Exception as erro:
+        print(f"(Não consegui ver as suas playlists: {erro})")
+        return None
+
+
+def tocar_playlist(nome, minha=False):
+    termo = urllib.parse.quote(nome)
+    if not os.path.exists(ARQUIVO_ID):
+        falar("Falta configurar o Spotify. Vou abrir a busca.")
+        abrir_app(f"spotify:search:{termo}", f"https://open.spotify.com/search/{termo}/playlists")
+        return
+    try:
+        lista = minhas_playlists()
+        achada = escolher_playlist(nome, lista or [])
+        if not achada and minha:
+            falar("Não encontrei essa playlist na sua conta." if lista is not None else "Não consegui ver as suas playlists.")
+            return
+        if not achada:  # não é do usuário: a mais relevante entre as públicas
+            busca = re.sub(r"^(?:de|do|da|dos|das|com) ", "", nome)
+            publicas = api_spotify("GET", "/search?type=playlist&limit=10&q=" + urllib.parse.quote(busca))["playlists"]["items"]
+            achada = next((item for item in publicas if item), None)  # o Spotify devolve vazias as que não libera
+        if not achada:
+            falar("Não encontrei essa playlist.")
+            return
+        aparelho = dispositivo_spotify()
+        if not aparelho:
+            falar("Abra o Spotify neste computador e peça de novo.")
+            return
+        titulo = " ".join(re.sub(r"[^\w\s.,&/'-]", " ", achada["name"]).split()) or nome
+        falar(f"Tocando a playlist {titulo}")
+        api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"context_uri": achada["uri"]})
     except Exception as erro:
         print(f"Erro no Spotify: {erro}")
         falar("Não consegui tocar no Spotify.")
@@ -956,7 +1049,7 @@ def mudar_volume(comando):
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
-         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
+         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
 
@@ -1336,7 +1429,7 @@ def comando_de_voz(comando):
 
 
 # Nestes pedidos, "me chama de" e "esquece" fazem parte do nome da música, da tarefa ou da pesquisa
-OUTRO_PEDIDO = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|spotify|youtube|pesquis\w+|procur\w+|busc\w+|"
+OUTRO_PEDIDO = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|play ?lists?|spotify|youtube|pesquis\w+|procur\w+|busc\w+|"
                 r"anot\w+|tarefas?|lembr\w+|alarmes?|timer|temporizador)\b")
 CHAMAR = r"\bme (?:cham(?:e|a|ar)|trat(?:e|a|ar)) (?:só |apenas )?(?:de|por|como) (?!volta\b|novo\b)(.+)"
 NAO_CHAMAR = r"\b(?:não (?:\w+ ){0,3}?|par[ae]r? de )me (?:cham|trat)\w+ (?:mais )?(?:de|por|como|assim)\b"
@@ -1481,6 +1574,16 @@ def executar(comando):
         controlar_spotify("pause")
     elif re.search(r"\b(?:continua|continuar|continue)\b", comando):
         controlar_spotify("play")
+    elif "youtube" not in comando and not re.search(r"\b(?:sair|desligar|encerrar|tchau)\b", comando) and (
+            respondendo == "playlist" or (re.search(PLAYLIST, comando) and (musica or re.search(
+                r"\b(?:quero|ouvir|escutar|abr\w+|inici\w+|comec\w+|começ\w+|reproduz\w*|spotify)\b|^(?:a |minha )?" + PLAYLIST, comando)))):
+        nome, minha = nome_da_playlist(comando if re.search(PLAYLIST, comando) else re.sub(
+            r"^(?:(?:to(?:ca|que|car)|coloc(?:a|ar)|coloque|bot(?:a|ar|e)|pode ser|quero|é) )+(?:(?:a|o|um|uma) )?", "", comando))
+        if nome:
+            tocar_playlist(nome, minha)
+        else:
+            falar("Qual playlist, senhor?")
+            aguardando_musica = "playlist"
     elif musica or (respondendo and not re.search(r"\b(?:sair|desligar|encerrar|tchau)\b", comando)):
         nome = musica.group(1) if musica else comando
         no_youtube = "youtube" in comando
@@ -3043,7 +3146,8 @@ def trabalhar(janela):
                 status("Processando...")
                 mostrar_barra("pensando", comando)
                 pesquisador.falado, pesquisador.continuando = falado, continuando
-                conversando = falado and not re.search(SEM_CONVERSA, comando)
+                # Se ele esperava o nome da música, depois vem música: nada de continuar ouvindo
+                conversando = falado and not aguardando_musica and not re.search(SEM_CONVERSA, comando)
                 ate, anterior = 0, comando
                 pesquisador.seguindo = False
                 if quer_encerrar(comando) or (continuando and not aguardando_musica and ENCERRAR.fullmatch(comando)):
