@@ -16,3 +16,6 @@ Jarvis.exe
 
 # Como o usuario quer ser chamado
 tratamento.txt
+
+# O que o usuario pediu para lembrar
+memorias.json*

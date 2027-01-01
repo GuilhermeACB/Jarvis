@@ -1281,7 +1281,8 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, conti
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
-         "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC")
+         "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
+         "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
 
 
 def buscar_noticias(assunto=""):
@@ -1397,7 +1398,7 @@ class Pesquisador:
 
     def perguntar(self, pergunta, de_novo=False):
         self.parar()
-        guardada = None if de_novo or self.continuando else self.no_cache(pergunta)
+        guardada = None if de_novo or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
         if guardada:
             self.entregar({**guardada, "cache": True})
             return
@@ -1527,7 +1528,7 @@ class Pesquisador:
         comeco, entregue, erro = time.time(), False, None
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado, "continuando": self.continuando,
-                                          "tratamento": tratamento,
+                                          "tratamento": tratamento, "memorias": memorias_para(pergunta, contexto),
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -2099,6 +2100,146 @@ def comando_do_computador(comando):
     return False
 
 
+# ---------- Memória ----------
+ARQUIVO_MEMORIAS = os.path.join(PASTA, "memorias.json")  # só neste computador
+MAX_MEMORIAS = 60
+GUARDAR = re.compile(
+    r"(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|agora|então|aí|e|ei|jarvis) )*(?:"
+    r"(?:se )?lembr(?:a|e|ar)(?:[- ]se)?(?: sempre)? (?:de )?que|"
+    r"(?:guard|grav|salv|aprend|registr|memoriz|decor)\w* (?:(?:isso|aí|essa informação|(?:na|em) (?:sua )?memória)[:,]? )*que|"
+    r"(?:guard|grav|salv|registr|coloc|bot|põe)\w* (?:isso )?(?:na|em) (?:sua )?memória[:,]?(?: que)?|"
+    r"(?:guard|grav|memoriz|decor)\w* isso[:,]?|memoriz(?:a|e|ar)|"
+    r"não (?:se )?esque[cç]\w+ (?:de )?que|(?:saiba|fi(?:ca|que) sabendo) que) (?P<fato>.+)")
+VER_MEMORIAS = re.compile(
+    r".*\b(?:o que (?:é que )?(?:você|cê) (?:já |ainda )*(?:sabe|lembra|guardou|aprendeu) (?:sobre|de|a respeito de) mim|"
+    r"o que (?:você|cê) (?:já |ainda )*(?:lembra|guardou|memorizou|tem na memória)|(?:suas?|minhas?|sobre as|lista de|quais as|ver as|mostra as) memórias?)\b(?: .{0,15})?")
+APAGAR_MEMORIA = re.compile(
+    r"(?:(?:por favor|você|pode|eu|quero|que|agora|jarvis) )*(?:"
+    r"esque[cç]\w+ (?:que|o que (?:eu )?(?:te )?(?:falei|disse|contei|pedi)(?: para (?:lembrar|guardar))?(?: (?:sobre|de|do|da))?)|"
+    r"(?:apag|esque[cç]|remov|delet|tir|limp)\w* (?:(?:a|as|da|o|sua|minha|de|todas|toda) )*memórias?(?: (?:sobre|de|do|da|número|que))*)(?: (?P<qual>.+))?")
+APAGAR_TUDO = re.compile(r".*\b(?:esque[cç]\w+ tudo (?:sobre|de) mim|(?:apag|limp|esque[cç]|delet)\w* (?:(?:todas|toda|tudo|a|as|sua|minhas?|da) )*(?:memórias|memória toda|memória inteira))")
+SEGREDO = re.compile(r"\b(?:senhas?|cart(?:ão|ões) de (?:crédito|débito)|número do cartão|cvv|cpf|rg|pin|token|chave pix|conta do banco|agência)\b")
+SEM_PESO = {"que", "meu", "minha", "meus", "minhas", "sobre", "para", "pra", "com", "uma", "dos", "das", "ele", "ela", "sou", "tem", "tenho",
+            "qual", "quais", "quem", "onde", "como", "quando", "sao", "esta", "foi", "ser", "por", "mais", "muito", "voce", "isso", "nao"}
+PESSOAL = (r"\b(?:eu|me|mim|comigo|meus?|minhas?|nós|nossa?s?|nossos?|gente|sugere|sugira|sugestão|recomend\w+|indica|presente|"
+           r"(?:você|cê) (?:sabe|lembra))\b")
+apagar_tudo_ate = 0  # até quando vale o "sim" para apagar todas
+
+
+def ler_memorias():
+    try:
+        with TRAVA, open(ARQUIVO_MEMORIAS, encoding="utf-8") as arquivo:
+            return [item for item in json.load(arquivo) if isinstance(item, dict) and item.get("texto")]
+    except (OSError, ValueError):
+        return []
+
+
+def salvar_memorias(lista):
+    with TRAVA:
+        with open(ARQUIVO_MEMORIAS + ".novo", "w", encoding="utf-8") as arquivo:
+            json.dump(lista, arquivo, ensure_ascii=False, indent=1)
+        os.replace(ARQUIVO_MEMORIAS + ".novo", ARQUIVO_MEMORIAS)
+
+
+def palavras_fortes(texto):
+    """As palavras que dizem do que se trata, sem o "s" do plural."""
+    return {p.rstrip("s") for p in sem_enfeite(texto).split() if len(p) > 2 and p not in SEM_PESO}
+
+
+def assunto_da_memoria(texto):
+    """"meu time é o flamengo" -> "meu time": guardar outro time troca o antigo. None se não der para saber."""
+    achado = re.match(r"((?:o |a |os |as )?(?:meus?|minhas?) .{2,40}?) (?:é|são|se chama|chama|fica|faz|agora é)\b", texto)
+    return sem_enfeite(achado[1]) if achado else None
+
+
+def memorias_para(pergunta, contexto=()):
+    """O que vai junto com a pergunta para a IA: tudo se ela é sobre o usuário; senão, só o que tem a ver com ela."""
+    lista = [item["texto"] for item in ler_memorias()]
+    conversa = " ".join([pergunta] + [item["pergunta"] for item in list(contexto)[-1:]]).lower()
+    if re.search(PESSOAL, pergunta.lower()):
+        return lista
+    fortes = palavras_fortes(conversa)
+    return [texto for texto in lista if fortes & palavras_fortes(texto)]
+
+
+def mostrar_memorias(lista):
+    print("\n".join(f"{i}. {item['texto']}" for i, item in enumerate(lista, 1)))
+
+
+def comando_de_memoria(comando):
+    """"Lembra que meu time é o Flamengo". Devolve False se não for com ela."""
+    global apagar_tudo_ate
+    comando = " ".join(comando.split()).strip(" .,!?")
+    confirmando, apagar_tudo_ate = time.time() < apagar_tudo_ate, 0
+    if confirmando and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+        salvar_memorias([])
+        pesquisador.esquecer()
+        falar("Pronto. Apaguei tudo que eu guardava sobre você.")
+        return True
+    if confirmando and re.match(r"(?:não|deixa|cancel\w+|nada)\b", comando):
+        falar("Certo, não apaguei nada.")
+        return True
+    if re.search(ANOTAR, comando) or re.search(r"\bme lembr|\blembr\w+[- ]me\b", comando):
+        return False  # tarefa ou lembrete com hora
+    lista = ler_memorias()
+    if APAGAR_TUDO.fullmatch(comando):
+        if not lista:
+            falar("Não tenho nada guardado sobre você.")
+            return True
+        falar(f"Posso apagar {'a única memória' if len(lista) == 1 else f'as {len(lista)} memórias'} que tenho sobre você?")
+        apagar_tudo_ate = time.time() + 30
+        return True
+    if apagar := APAGAR_MEMORIA.fullmatch(comando):
+        qual = (apagar["qual"] or "").strip()
+        numero = int(qual) if qual.isdigit() else NUMEROS.get(qual, 0)
+        fortes = palavras_fortes(qual)
+        if numero:
+            achadas = lista[numero - 1:numero]
+        else:
+            achadas = [item for item in lista if fortes and fortes <= palavras_fortes(item["texto"])]
+        if len(achadas) == 1:
+            salvar_memorias([item for item in lista if item is not achadas[0]])
+            pesquisador.esquecer()  # a conversa atual ainda podia citar
+            falar(f"Esqueci: {achadas[0]['texto']}.", pessoal=True)
+        elif achadas or (lista and not qual):
+            mostrar_memorias(lista)
+            falar("Qual delas? Diga, por exemplo: apaga a memória 1. A lista está na janela.")
+        else:
+            falar("Não tenho isso guardado.")
+        return True
+    if VER_MEMORIAS.fullmatch(comando):
+        if not lista:
+            falar("Ainda não guardei nada sobre você. Diga, por exemplo: lembra que meu time é o Flamengo.")
+            return True
+        mostrar_memorias(lista)
+        resto = f" E mais {len(lista) - 5}, que estão na janela." if len(lista) > 5 else ""
+        falar("Você me pediu para lembrar: " + "; ".join(item["texto"] for item in lista[:5]) + "." + resto, pessoal=True)
+        return True
+    if re.fullmatch(r"(?:(?:você|pode|jarvis|se) )*(?:lembr\w+|guard\w+|memoriz\w+)(?:[- ]se)? (?:disso|isso)", comando):
+        falar("Diga junto o que é. Por exemplo: lembra que meu time é o Flamengo.")
+        return True
+    guardar = GUARDAR.fullmatch(comando)
+    if not guardar or re.match(r"(?:você|cê) (?:ainda |se )*lembra\b", comando) or re.match(r"(?:dia|horas?|time|música|filme|jogo)\b(?! .*\bé\b)", guardar["fato"]):
+        return False
+    fato = re.sub(r"(?:[, ]+(?:por favor|tá(?: bom)?|ok|viu|beleza|jarvis))+$", "", guardar["fato"]).strip(" .,:")
+    if len(fato) < 4 or len(fato) > 250:
+        falar("Não entendi o que guardar. Diga em uma frase curta.")
+        return True
+    if SEGREDO.search(fato):
+        falar("Isso eu prefiro não guardar. Senhas, documentos e dados de banco não devem ficar comigo.")
+        return True
+    assunto = assunto_da_memoria(fato)
+    velhas = [item for item in lista if sem_enfeite(item["texto"]) == sem_enfeite(fato) or (assunto and assunto_da_memoria(item["texto"]) == assunto)]
+    if not velhas and len(lista) >= MAX_MEMORIAS:
+        falar("Minha memória está cheia. Peça para eu esquecer alguma coisa antes.")
+        return True
+    salvar_memorias([item for item in lista if item not in velhas] + [{"texto": fato, "quando": time.time()}])
+    trocou = any(sem_enfeite(item["texto"]) != sem_enfeite(fato) for item in velhas)
+    aviso = " Se quiser que eu avise na hora, diga: me lembra." if horario_do_pedido(fato, datetime.datetime.now(), "lembrete")[0] else ""
+    falar(f"{'Atualizei' if trocou else 'Vou lembrar'}: {fato}.{aviso}", pessoal=True)
+    return True
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -2113,7 +2254,7 @@ def executar(comando):
 
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
-    if not respondendo and (comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    if not respondendo and (comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
@@ -3002,7 +3143,8 @@ class Janela:
         """O que fica no menu Ajustes."""
         return (("Voz do Jarvis", self.configurar_voz), ("Pesquisa inteligente", self.configurar), None,
                 ("Repetir a última fala", lambda: self.enviar("repete")),
-                ("Histórico de pesquisas", lambda: self.pedir("histórico")))
+                ("Histórico de pesquisas", lambda: self.pedir("histórico")),
+                ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")))
 
     def opcoes_musica(self):
         return (("Escolher uma música...", self.escolher_musica), None,
