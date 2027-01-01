@@ -374,11 +374,19 @@ class ElevenLabs:
             emitir_pcm(resposta, emitir)
 
 
+def falha_de_rede(erro):
+    if isinstance(erro, TimeoutError) or isinstance(getattr(erro, "reason", None), TimeoutError):
+        return FalhaVoz("o modelo grátis demorou demais para responder", 300)
+    if isinstance(erro, ValueError):
+        return FalhaVoz("a chave tem caracteres inválidos; copie de novo", 86400)
+    return FalhaVoz("sem conexão com o serviço", 60)
+
+
 class FishAudio:
     nome = "Fish Audio"
 
     @staticmethod
-    def gerar(texto, config, tom, antes, depois, emitir, chave=None):
+    def gerar(texto, config, tom, antes, depois, emitir, chave=None, paciencia=12):
         chave = chave or chave_fish()
         if not chave:
             raise FalhaVoz("falta conectar a chave em Ajustar voz", 86400)
@@ -388,7 +396,7 @@ class FishAudio:
         pedido = urllib.request.Request(API_FISH + "/v1/tts", data=json.dumps(corpo).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + chave, "model": MODELO_FISH})
         try:
-            resposta = urllib.request.urlopen(pedido, timeout=15)
+            resposta = urllib.request.urlopen(pedido, timeout=paciencia)
         except urllib.error.HTTPError as erro:
             erro.close()
             motivo, espera = {
@@ -400,16 +408,34 @@ class FishAudio:
                 429: ("o limite do modelo grátis foi atingido", 600),
             }.get(erro.code, (f"o serviço respondeu com erro {erro.code}", 60))
             raise FalhaVoz(motivo, espera)
-        except (OSError, ValueError, http.client.HTTPException):
-            raise FalhaVoz("sem resposta do serviço", 60)
+        except (OSError, ValueError, http.client.HTTPException) as erro:
+            raise falha_de_rede(erro)
         with resposta:
             emitir_pcm(resposta, emitir)
 
 
+def limpar_chave(texto):
+    """Tira espaços, aspas e caracteres invisíveis que vêm junto ao copiar."""
+    return re.sub(r"[^\x21-\x7e]|[\"']", "", re.sub(r"(?i)^\s*bearer\s+", "", texto))
+
+
+def conferir_fish(chave):
+    """Pergunta se a chave existe, sem gerar áudio. Só recusa se o serviço disser que ela é inválida."""
+    pedido = urllib.request.Request(API_FISH + "/wallet/self/api-credit", headers={"Authorization": "Bearer " + chave})
+    try:
+        urllib.request.urlopen(pedido, timeout=15).close()
+    except urllib.error.HTTPError as erro:
+        erro.close()
+        if erro.code == 401:
+            raise FalhaVoz("a chave não foi aceita; copie de novo no site")
+    except (OSError, ValueError, http.client.HTTPException) as erro:
+        raise falha_de_rede(erro)
+
+
 def testar_fish(chave):
-    """Gera uma palavra com o modelo grátis, para saber se a chave funciona sem custo."""
+    """Gera uma palavra com o modelo grátis, para saber se ele responde, sem custo."""
     recebido = []
-    FishAudio.gerar("Olá.", PADRAO, "normal", "", "", recebido.append, chave)
+    FishAudio.gerar("Olá.", PADRAO, "normal", "", "", recebido.append, chave, paciencia=60)
     if not any(recebido):
         raise FalhaVoz("não veio áudio")
 

@@ -2084,19 +2084,24 @@ class Janela:
 
         def conectar_fish(nova):
             def testar():
+                aceita = False
                 try:
+                    servico_de_voz.conferir_fish(nova or servico_de_voz.chave_fish())
+                    if nova:  # só guarda depois de o serviço aceitar
+                        guardar(servico_de_voz.CREDENCIAL_FISH, nova)
+                    aceita = True
                     servico_de_voz.testar_fish(nova or servico_de_voz.chave_fish())
                 except servico_de_voz.FalhaVoz as erro:
-                    return f"Fish Audio: {erro}.", True, None
+                    inicio = "A chave foi aceita e guardada, mas" if aceita else "Fish Audio:"
+                    return f"{inicio} {erro}.", True, None
                 except Exception as erro:
                     return f"Fish Audio: resposta inesperada ({type(erro).__name__}).", True, None
-                if nova:
-                    guardar(servico_de_voz.CREDENCIAL_FISH, nova)
                 return "Conectado. Clique em Ouvir amostra e depois em Salvar.", False, "fish"
+            nova = servico_de_voz.limpar_chave(nova)
             if not nova and not servico_de_voz.chave_fish():
                 situacao.config(text="Cole a chave primeiro.", fg="#ffb4a8")
                 return
-            em_segundo_plano("Conectando...", testar)
+            em_segundo_plano("Conectando... pode levar até 1 minuto.", testar)
 
         def buscar(nova):
             try:
