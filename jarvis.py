@@ -25,6 +25,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import socket
 import threading
 import time
 import tkinter as tk
@@ -2236,6 +2237,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "que música é essa  ·  coloca (música) na fila  ·  toca músicas do (artista)  ·  toca o álbum (nome)",
          "ganhei  ·  perdi  ·  como está o placar  ·  inicia o cronômetro  ·  cara ou coroa  ·  escolhe entre (isso) e (aquilo)",
          "coloca leite na lista de compras  ·  minha lista de compras  ·  quanto é 15% de 230  ·  quantos dias faltam para o Natal",
+         "maximiza o Opera  ·  troca de janela  ·  abre meus downloads  ·  nova aba  ·  fecha a aba  ·  digita (texto)  ·  testa a internet",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
@@ -4459,6 +4461,193 @@ def comandos_rapidos(comando):
     return False
 
 
+# ---------- Janelas, teclas, pastas e internet ----------
+_VAI = r"(?:(?:por favor|você|pode|eu|quero|que|agora|aí|jarvis|me|então|cara) )*"
+_JA = r"(?: (?:por favor|agora|aí|jarvis|pra mim|para mim))*"
+MAXIMIZAR = re.compile(_VAI + r"(?P<acao>maximiz\w+|restaur\w+|(?:traz|mostr|volt)\w*) (?:(?:de volta|pra frente|o|a|d[oa]) )*(?P<nome>.+?)(?: (?:(?:de volta|(?:pra|para) (?:a |minha )?(?:tela|frente))))?" + _JA)
+AREA_DE_TRABALHO = re.compile(_VAI + r"(?:mostr|v[aá]i?|abr|ir|volt)\w* (?:(?:pra|para|a|na) )*(?:área de trabalho|desktop)" + _JA)
+TROCAR_JANELA = re.compile(_VAI + r"(?:troc|mud|altern)\w* (?:de |a )?janela" + _JA + r"|" + _VAI + r"(?:volta (?:pra|para) )?(?:a )?(?:outra janela|janela anterior)" + _JA)
+DIGITAR = re.compile(r"(?:(?:por favor|você|pode|jarvis) )*digit(?:a|e|ar) (?:aí |isso |assim )?[:,]?\s*(?P<texto>.+?)(?P<enter> e (?:aperta|dá|da|tecla|manda) (?:o )?enter)?")
+# (pedido, teclas, só vale no navegador)
+ATALHOS_FALADOS = tuple((re.compile(_VAI + padrao + _JA), teclas, navegador) for padrao, teclas, navegador in (
+    (r"(?:abr\w+ (?:uma )?)?(?:nova aba|aba nova)", "ctrl t", True),
+    (r"fech\w+ (?:a |essa |esta )?(?:aba|guia)", "ctrl w", True),
+    (r"(?:reabr\w+|volt\w+|abr\w+ de novo) (?:a )?(?:última )?aba(?: (?:fechada|que (?:eu )?fechei))?", "ctrl shift t", True),
+    (r"(?:(?:troc|mud)\w+ de aba|próxima aba)", "ctrl tab", True),
+    (r"aba anterior", "ctrl shift tab", True),
+    (r"(?:atualiz|recarreg)\w+ (?:a |essa |esta )?(?:página|aba|tela|site)", "f5", True),
+    (r"volt\w+ (?:a |uma )?página(?: anterior)?|página anterior", "alt left", True),
+    (r"(?:próximo|pul\w+ (?:o |esse )?) ?vídeo", "shift n", True),
+    (r"(?:(?:coloc|bot|põe|deix)\w* (?:em |na )?)?(?:tela cheia|sai\w* da tela cheia)", "f11", True),
+    (r"copi\w+(?: isso| o texto| tudo que selecionei)?", "ctrl c", False),
+    (r"col(?:a|e|ar)(?: isso| aí| o texto)?", "ctrl v", False),
+    (r"desfaz\w*(?: isso)?|dá (?:um )?(?:control|ctrl) z", "ctrl z", False),
+    (r"selecion\w+ tudo", "ctrl a", False),
+    (r"salv\w+ (?:o arquivo|o documento|isso aí)", "ctrl s", False)))
+TECLAS = {"ctrl": win32con.VK_CONTROL, "shift": win32con.VK_SHIFT, "alt": win32con.VK_MENU, "tab": win32con.VK_TAB, "f5": win32con.VK_F5, "f11": win32con.VK_F11, "left": win32con.VK_LEFT, "enter": win32con.VK_RETURN}
+PASTAS = {"downloads": "374DE290-123F-4565-9164-39C4925E467B", "documentos": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "imagens": "33E28130-4E1E-4676-835A-98395C3BC3BB", "fotos": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+          "vídeos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC", "músicas": "4BD8D571-6D19-48D3-BE97-422220080E43", "área de trabalho": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"}
+ABRIR_PASTA = re.compile(_VAI + r"(?:abr|mostr|entr)\w* (?:(?:a|o|as|os|na|no|minha|meu|minhas|meus|pasta|de|do|da|dos|das) )*(?P<nome>downloads?|documentos|imagens|fotos|vídeos|músicas|prints?|capturas de tela|área de trabalho)" + _JA)
+TESTAR_INTERNET = re.compile(_VAI + r"(?:(?:test|med|verific|confer|olh)\w* (?:a |minha |como está a )*(?:velocidade (?:da |de )?)?(?:internet|conexão|net|wi-?fi|ping)|como (?:está|tá|anda) (?:a |minha |o |meu )*(?:internet|conexão|net|wi-?fi|ping)|(?:qual|quanto) (?:é |está |tá )?(?:o )?(?:meu )?ping|(?:a )?(?:internet|net) (?:está|tá) (?:lenta|ruim|boa|caindo|funcionando))" + _JA)
+APAGAR_TELA = re.compile(_VAI + r"(?:deslig|apag)\w* (?:só )?(?:a |o )?(?:tela|monitor)" + _JA)
+
+
+def caminho_da_pasta(codigo):
+    texto = ctypes.c_wchar_p()
+    guid_ = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(codigo).bytes_le)
+    return texto.value if ctypes.windll.shell32.SHGetKnownFolderPath(guid_, 0, None, ctypes.byref(texto)) == 0 else None
+
+
+def preparar_janela():
+    """Devolve a janela que vai receber as teclas. Se a da frente for o próprio Jarvis, passa para a de trás."""
+    frente = win32gui.GetForegroundWindow()
+    if frente and caminho_do_processo(frente)[1] != os.getpid():
+        return frente
+    achada = janela_da_frente()
+    if not achada:
+        return None
+    try:
+        win32gui.SetForegroundWindow(achada[1])
+        time.sleep(0.15)
+    except pywintypes.error:
+        return None
+    return achada[1]
+
+
+def combinar(teclas):
+    """Aperta juntas, como "ctrl t", e solta na ordem contrária."""
+    codigos = [TECLAS.get(tecla) or ord(tecla.upper()) for tecla in teclas.split()]
+    for codigo in codigos:
+        win32api.keybd_event(codigo, 0, 0, 0)
+    for codigo in reversed(codigos):
+        win32api.keybd_event(codigo, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+class _Tecla(ctypes.Structure):
+    _fields_ = [("tipo", ctypes.c_ulong), ("_alinha", ctypes.c_ulong), ("codigo", ctypes.c_ushort), ("letra", ctypes.c_ushort), ("sinais", ctypes.c_ulong), ("hora", ctypes.c_ulong), ("extra", ctypes.c_size_t), ("_sobra", ctypes.c_ulonglong)]
+
+
+def digitar(texto):
+    """Escreve na janela da frente, com acentos, sem mexer na área de transferência."""
+    partes = texto.encode("utf-16-le")
+    for i in range(0, len(partes), 2):
+        letra = int.from_bytes(partes[i:i + 2], "little")
+        par = (_Tecla * 2)(_Tecla(tipo=1, letra=letra, sinais=4), _Tecla(tipo=1, letra=letra, sinais=6))
+        ctypes.windll.user32.SendInput(2, par, ctypes.sizeof(_Tecla))
+        time.sleep(0.004)
+
+
+def medir_internet():
+    """(resposta em milissegundos, oscilação, falhas de 20). Resposta None se nada responder."""
+    tempos = []
+    for _ in range(20):
+        try:
+            comeco = time.perf_counter()
+            socket.create_connection(("1.1.1.1", 443), timeout=1).close()
+            tempos.append((time.perf_counter() - comeco) * 1000)
+        except OSError:
+            if not tempos and _ >= 4:
+                return None, 0, 20
+        time.sleep(0.05)
+    tempos.sort()
+    return tempos[len(tempos) // 2], tempos[int(len(tempos) * 0.9)] - tempos[0], 20 - len(tempos)
+
+
+def comando_da_janela(comando):
+    """Maximizar, trocar de janela, abas, digitar, pastas e teste da internet. Devolve False se não for nada disso."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if re.search(ANOTAR, comando) or re.search(r"\bme lembr", comando):
+        return False
+    if TESTAR_INTERNET.fullmatch(comando):
+        falar("Medindo a internet, leva uns segundos.")
+        resposta, oscila, falhas = medir_internet()
+        if resposta is None:
+            falar("Nada respondeu. Parece que a internet caiu.")
+            return True
+        if falhas:
+            nota = f"Mas {falhas} de 20 tentativas falharam, então o jogo pode travar."
+        elif oscila > 40:
+            nota = "Mas está oscilando bastante, e isso dá aquele atraso no jogo."
+        else:
+            nota = "Está ótima para jogar." if resposta < 40 else "Dá para jogar bem." if resposta < 80 else "Pode dar atraso no jogo."
+        falar(f"Resposta de {round(resposta)} milissegundos. {nota}")
+        return True
+    if APAGAR_TELA.fullmatch(comando):
+        falar("Apagando a tela. Mexa no mouse para ela voltar.")
+        time.sleep(1)
+        win32gui.PostMessage(win32con.HWND_BROADCAST, win32con.WM_SYSCOMMAND, 0xF170, 2)
+        return True
+    if (achado := ABRIR_PASTA.fullmatch(comando)) and ("pasta" in comando or not AREA_DE_TRABALHO.fullmatch(comando)):
+        nome = achado["nome"]
+        if nome in ("vídeos", "músicas", "fotos", "imagens") and "pasta" not in comando and not re.search(r"\b(?:minhas|meus)\b", comando):
+            return False
+        caminho = pasta_dos_prints() if nome.startswith(("print", "captura")) else caminho_da_pasta(PASTAS["downloads" if nome == "download" else nome])
+        if caminho and os.path.isdir(caminho):
+            falar(f"Abrindo a pasta {nome}")
+            os.startfile(caminho)
+        else:
+            falar("Não encontrei essa pasta.")
+        return True
+    if AREA_DE_TRABALHO.fullmatch(comando):
+        import win32com.client
+        win32com.client.Dispatch("Shell.Application").MinimizeAll()
+        falar("Certo.")
+        return True
+    if TROCAR_JANELA.fullmatch(comando):
+        abertas = [(nomes, janela) for nomes, _, janela in janelas_abertas() if not win32gui.IsIconic(janela)]
+        if len(abertas) < 2:
+            falar("Só tem uma janela aberta.")
+        else:
+            trazer_para_frente(abertas[1][1])
+        return True
+    if achado := MAXIMIZAR.fullmatch(comando):
+        nome, maximizar = achado["nome"], achado["acao"].startswith("maximiz")
+        if not maximizar and re.search(r"\b(?:música|som|lista|faixa|playlist|tocar|eco|voz|aba|página|tarefas?|lembretes?|conversa|assunto|placar|memórias?|modos?|e-?mails?|notícias?|clima)\b", nome):
+            return False
+        certo, janelas = achar_janelas(nome_do_programa(nome))
+        if not janelas:
+            if not maximizar and not achado["acao"].startswith("restaur"):
+                return False  # "mostra o resultado do jogo" não é janela
+            falar(f"Não encontrei {nome} aberto.")
+            return True
+        if maximizar:
+            win32gui.ShowWindow(janelas[0], win32con.SW_MAXIMIZE)
+        trazer_para_frente(janelas[0])
+        falar(f"{'Maximizando' if maximizar else 'Trazendo'} {re.sub(r'[™®©]', '', certo).strip()}")
+        return True
+    for padrao, teclas, navegador in ATALHOS_FALADOS:
+        if not padrao.fullmatch(comando):
+            continue
+        janela = preparar_janela()
+        if navegador and (not janela or not any(janela == item and NAVEGADORES & {nome.lower() for nome in nomes} for nomes, _, item in janelas_abertas())):
+            falar("Para isso, deixe o navegador na frente.")  # ctrl w em outro programa fecharia outra coisa
+            return True
+        if janela:
+            combinar(teclas)
+        return True
+    if (achado := DIGITAR.fullmatch(comando)) and not re.match(r"(?:um |uma )?(?:texto|redação|mensagem|e-?mail|carta)\b", achado["texto"]):
+        if not preparar_janela():
+            falar("Deixe aberta a janela em que eu devo digitar.")
+            return True
+        digitar(achado["texto"])
+        if achado["enter"]:
+            combinar("enter")
+        return True
+    return False
+
+
+def trazer_para_frente(janela):
+    if win32gui.IsIconic(janela):
+        win32gui.ShowWindow(janela, win32con.SW_RESTORE)
+    try:
+        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)  # o Windows só deixa trocar a janela da frente depois de uma tecla
+        win32gui.SetForegroundWindow(janela)
+    except pywintypes.error as erro:
+        print(f"(O Windows não deixou trocar de janela: {erro.strerror})")
+    finally:
+        win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
 # ---------- Sites ----------
 PAGINAS = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
          "twitter": "https://x.com", "x": "https://x.com", "gmail": "https://mail.google.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com", "chat gbt": "https://chatgpt.com", "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
@@ -4495,7 +4684,7 @@ def executar(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (mais_do_spotify(comando) or comandos_rapidos(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (mais_do_spotify(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -4939,7 +5128,7 @@ def abrir_menu(botao, itens):
 
 class Barra:
     """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
-    LARGURA, ALTURA = 520, 300
+    LARGURA, ALTURA = 520, 360  # o maior cartão é o da ajuda
     CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda", "pesquisa")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"

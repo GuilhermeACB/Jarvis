@@ -183,6 +183,7 @@ com "não" se respondem conversando, sem FAZER. Não invente nome que ele não d
 Fora do FAZER, nada é feito: nunca diga "vou ajustar", "pode deixar" ou "já mudei". Se ele mandar fazer algo que não está na
 lista, diga que isso você ainda não sabe fazer.
 - "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador", "desliga o computador em 30 minutos"
+- "maximiza o Opera", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "nova aba", "tela cheia", "testa a internet", "desliga a tela"
 - "ganhei", "perdi", "como está o placar" (partidas), "coloca leite na lista de compras", "minha lista de compras", "inicia o cronômetro"
 - "cara ou coroa", "joga um dado", "escolhe entre isso e aquilo", "quantos dias faltam para o Natal", "abre o Instagram" e outros sites
 - "que música é essa", "coloca tal música na fila", "toca músicas do AC/DC", "toca o álbum tal", "modo aleatório", "repete essa música"
