@@ -1871,6 +1871,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
          "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
+         "olha a minha tela e diagnostica o erro  ·  por que o (jogo) fechou",
          "meus e-mails  ·  lê o e-mail do (nome)  ·  marca todos os e-mails como lidos",
          "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
          "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
@@ -1987,9 +1988,9 @@ class Pesquisador:
     def configurada(self):
         return os.path.exists(ARQUIVO_PESQUISA) and tem_chave()
 
-    def perguntar(self, pergunta, de_novo=False):
+    def perguntar(self, pergunta, de_novo=False, diagnostico=None):
         self.parar()
-        guardada = None if de_novo or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
+        guardada = None if de_novo or diagnostico or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
         if guardada:
             self.entregar({**guardada, "cache": True})
             return
@@ -1997,8 +1998,8 @@ class Pesquisador:
                     if time.time() - item["quando"] < 1800][-4:]
         with self.trava:
             self.numero += 1
-            numero, self.etapa = self.numero, "Pensando..."
-        threading.Thread(target=self.rodar, args=(numero, pergunta, contexto), daemon=True).start()
+            numero, self.etapa = self.numero, "Analisando o erro..." if diagnostico else "Pensando..."
+        threading.Thread(target=self.rodar, args=(numero, pergunta, contexto, diagnostico), daemon=True).start()
 
     @staticmethod
     def normal(pergunta):
@@ -2115,10 +2116,10 @@ class Pesquisador:
         conversa = " ".join([pergunta] + [item["pergunta"] for item in contexto[-2:]]).lower()
         return minha_cidade() if re.search(PERTO, conversa) else ""
 
-    def rodar(self, numero, pergunta, contexto):
+    def rodar(self, numero, pergunta, contexto, diagnostico=None):
         comeco, entregue, erro = time.time(), False, None
         try:
-            for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado, "continuando": self.continuando,
+            for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
                                           "tratamento": tratamento, "memorias": memorias_para(pergunta, contexto),
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
@@ -2507,8 +2508,8 @@ desligamento = None   # {"acao", "quando", "avisou"}: marcado para depois
 
 
 def esquecer_confirmacao():
-    global esperando_sim, montando_modo
-    esperando_sim = montando_modo = None
+    global esperando_sim, montando_modo, esperando_tela
+    esperando_sim = montando_modo = esperando_tela = None
 
 
 def caminho_do_processo(janela):
@@ -3247,6 +3248,234 @@ def comando_de_modo(comando):
     return False
 
 
+# ---------- Diagnóstico de erros ----------
+# A tela só é fotografada aqui, e só quando a pessoa pede. A foto não fica salva no computador.
+_ERRO = r"(?:erros?|bugs?|mensagem de erro|problema|aviso|travamento)"
+OLHAR_TELA = re.compile(r"\b(?:olh\w+|v[êe]|veja|ver|analis\w+|diagn[oó]stic\w+|examin\w+|confer\w+|confir\w+|inspecion\w+|l[êe]|leia|ler|enxerg\w+|verific\w+|identific\w+|descobr\w+)\b.*\b(?:tela|monitor)\b"
+                        r"|\b(?:que|qual)\b.*\b(?:erro|bug|problema|acontecendo|errado)\b.*\b(?:na|da) (?:minha )?tela\b")
+ERRO_AQUI = re.compile(CORTESIA + r"(?:(?:que|qual) (?:é )?(?:erro|bug|mensagem de erro) (?:é )?(?:ess[ae]|est[ae]|aqui|isso)|o que é (?:ess[ae]|est[ae]) (?:erro|bug|mensagem de erro)|"
+                       r"(?:por ?que|como) .{0,30}\b(?:ess[ae]|est[ae]) (?:erro|bug|mensagem de erro)|"
+                       r"(?:diagn[oó]stic\w+|identific\w+|resolv\w+|analis\w+|explic\w+|olh\w+|v[êe]|veja) (?:(?:o|a|ess[ae]|est[ae]|um|qual é o|qual o) )*" + _ERRO +
+                       r"|(?:faz\w*|faça|abr\w+|roda|inicia)? ?(?:(?:um|o) )?diagn[oó]stico)(?: (?:aqui|aí|agora|por favor|jarvis|(?:pra|para) mim|do jogo|no jogo|nesse jogo|que (?:deu|apareceu|está dando|tá dando)))*")
+COM_PROBLEMA = re.compile(CORTESIA + r"(?:(?:por ?que|descobr\w+ por ?que|v[êe] por ?que|diagn[oó]stic\w+ (?:por ?que )?|o que (?:houve|aconteceu|deu|tem de errado|há de errado) (?:com|n[oa])) ?(?:é que )?)?"
+                          r"(?:(?:o|a|meu|minha|esse|essa|com|n[oa]) )*(?P<nome>.+?)"
+                          r"(?P<mal> (?:(?:não|está|tá|fica|ficou|vive|sempre|só|foi|deu|dá|dando|se|anda|já|me) )*(?:fech\w+|trav\w+|cra[sx]h\w*|cai\w*|caindo|não (?:abr\w+|inici\w+|rod\w+|funcion\w+|carreg\w+)|(?:abr|inici|rod|funcion|carreg)(?:e|a|indo|ando)|"
+                          r"erro|bug\w*|tela (?:azul|preta)|congel\w+|reinici\w+|deslig\w+)(?: .*)?)?")
+NAO_OLHAR = re.compile(r"(?:por favor )?(?:não|para de|pare de|parar de|nunca)(?: (?:quero|é para|pra|para|que|você|mais))* (?:olh\w+|v[êe]r?|veja|analis\w+)(?: mais)? (?:a |para a |pra )?(?:minha )?tela(?: mais)?")
+esperando_tela = None   # (pedido, até quando vale o "sim")
+
+
+def foto_da_tela():
+    """A tela onde está o programa da frente, em JPEG, sem as janelas do Jarvis. None se vier toda preta."""
+    user, gdi, plus = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.gdiplus
+    ponteiro = ctypes.c_void_p
+    for funcao, tipos in ((user.GetDC, [ponteiro]), (gdi.CreateCompatibleDC, [ponteiro]), (gdi.CreateCompatibleBitmap, [ponteiro, ctypes.c_int, ctypes.c_int]),
+                          (gdi.SelectObject, [ponteiro, ponteiro])):
+        funcao.restype, funcao.argtypes = ponteiro, tipos
+    gdi.DeleteObject.argtypes = gdi.DeleteDC.argtypes = [ponteiro]
+    user.ReleaseDC.argtypes = [ponteiro, ponteiro]
+    minhas = []
+
+    def ver(janela, _):
+        if win32gui.IsWindowVisible(janela) and caminho_do_processo(janela)[1] == os.getpid():
+            if user.SetWindowDisplayAffinity(ponteiro(janela), 0x11):  # some só na foto, não na tela
+                minhas.append(janela)
+        return True
+    win32gui.EnumWindows(ver, None)
+    time.sleep(0.15)
+    tela = memoria = mapa = None
+    pasta = tempfile.mkdtemp(prefix="jarvis_tela_")
+    try:
+        frente = janela_da_frente()
+        monitor = win32api.MonitorFromWindow(frente[1], win32con.MONITOR_DEFAULTTOPRIMARY) if frente else win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
+        x, y, direita, baixo = win32api.GetMonitorInfo(monitor)["Monitor"]
+        largura, altura = direita - x, baixo - y
+        escala = min(1, 1920 / largura)
+        nova_largura, nova_altura = round(largura * escala), round(altura * escala)
+        tela = user.GetDC(None)
+        memoria = gdi.CreateCompatibleDC(tela)
+        mapa = gdi.CreateCompatibleBitmap(tela, nova_largura, nova_altura)
+        antigo = gdi.SelectObject(memoria, mapa)
+        gdi.SetStretchBltMode(ponteiro(memoria), 4)
+        copiou = gdi.StretchBlt(ponteiro(memoria), 0, 0, nova_largura, nova_altura, ponteiro(tela), x, y, largura, altura, 0x40CC0020)
+        pontos = [gdi.GetPixel(ponteiro(memoria), nova_largura * i // 24, nova_altura * k // 16) for i in range(1, 24) for k in range(1, 16)]
+        gdi.SelectObject(memoria, antigo)
+        if not copiou or not any(pontos):
+            return None
+        sinal, imagem, arquivo = ctypes.c_size_t(), ponteiro(), os.path.join(pasta, "tela.jpg")
+        inicio = (ctypes.c_uint64 * 3)(1, 0, 0)  # GdiplusStartupInput, versão 1
+        if plus.GdiplusStartup(ctypes.byref(sinal), inicio, None):
+            return None
+        try:
+            if plus.GdipCreateBitmapFromHBITMAP(ponteiro(mapa), None, ctypes.byref(imagem)):
+                return None
+            erro = plus.GdipSaveImageToFile(imagem, ctypes.c_wchar_p(arquivo), guid("557CF401-1A04-11D3-9A73-0000F81EF32E"), None)
+            plus.GdipDisposeImage(imagem)
+        finally:
+            plus.GdiplusShutdown(sinal)
+        if erro:
+            return None
+        with open(arquivo, "rb") as aberto:
+            return aberto.read()
+    finally:
+        if mapa:
+            gdi.DeleteObject(mapa)
+        if memoria:
+            gdi.DeleteDC(memoria)
+        if tela:
+            user.ReleaseDC(None, tela)
+        for janela in minhas:
+            user.SetWindowDisplayAffinity(ponteiro(janela), 0)
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+def janela_da_frente():
+    """(nome do programa, janela) do que está na frente, fora o Jarvis."""
+    for nomes, _, janela in janelas_abertas():  # vem na ordem da tela
+        if not win32gui.IsIconic(janela):
+            return re.sub(r"[™®©]", "", nomes[-1]).strip(), janela
+    return None
+
+
+def erros_do_windows(horas=48):
+    """O que o Windows anotou de falhas: [(quando, programa, descrição)], do mais novo para o mais antigo."""
+    import win32evtlog
+    prazo = f"TimeCreated[timediff(@SystemTime) <= {horas * 3600000}]"
+    buscas = (("Application", f"*[System[Provider[@Name='Application Error' or @Name='Application Hang' or @Name='.NET Runtime'] and (EventID=1000 or EventID=1002 or EventID=1026) and {prazo}]]"),
+              ("System", f"*[System[(Provider[@Name='Display'] or Provider[@Name='Microsoft-Windows-WHEA-Logger'] or Provider[@Name='disk'] or "
+                         f"Provider[@Name='Microsoft-Windows-Kernel-Power'] or Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck']) "
+                         f"and (Level=1 or Level=2 or Level=3) and {prazo}]]"))
+    achados, espaco = [], "{http://schemas.microsoft.com/win/2004/08/events/event}"
+    for registro, filtro in buscas:
+        try:
+            consulta = win32evtlog.EvtQuery(registro, win32evtlog.EvtQueryChannelPath | win32evtlog.EvtQueryReverseDirection, filtro)
+            eventos = win32evtlog.EvtNext(consulta, 25)
+        except pywintypes.error as erro:
+            print(f"(Não consegui ler os registros do Windows: {erro.strerror})")
+            continue
+        for evento in eventos:
+            raiz = xml.etree.ElementTree.fromstring(win32evtlog.EvtRender(evento, win32evtlog.EvtRenderEventXml))
+            fonte, numero = raiz.find(f".//{espaco}Provider").get("Name"), raiz.findtext(f".//{espaco}EventID")
+            hora = datetime.datetime.fromisoformat(raiz.find(f".//{espaco}TimeCreated").get("SystemTime")[:19] + "+00:00").astimezone().replace(tzinfo=None)
+            dados = [(item.text or "").strip() for item in raiz.iter(f"{espaco}Data")]
+            if fonte == "Application Error" and len(dados) > 6:
+                achados.append((hora, dados[0], f"{dados[0]} versão {dados[1]} fechou com erro 0x{dados[6].removeprefix('0x')} no módulo {dados[3]}"))
+            elif fonte == "Application Hang" and dados:
+                achados.append((hora, dados[0], f"{dados[0]} parou de responder"))
+            elif fonte == ".NET Runtime" and dados:
+                programa = re.search(r"([\w .-]+\.exe)", dados[0])
+                tipo = re.search(r"\b([\w.]+Exception)\b", dados[0])
+                achados.append((hora, programa[1].strip() if programa else "", f"{programa[1].strip() if programa else 'Um programa'} parou por falha do .NET{': ' + tipo[1] if tipo else ''}"))
+            elif registro == "System":
+                explicacao = {"Display": "o driver de vídeo parou de responder e voltou", "Microsoft-Windows-WHEA-Logger": "erro de peça do computador (hardware)" if raiz.findtext(f".//{espaco}Level") in ("1", "2") else "pequena falha de peça que o próprio computador corrigiu",
+                              "disk": "erro de leitura ou gravação no disco", "Microsoft-Windows-Kernel-Power": "o computador desligou ou reiniciou sem encerrar direito"}.get(fonte, "tela azul")
+                if fonte != "Microsoft-Windows-Kernel-Power" or numero == "41":
+                    codigo = next((dado for dado in dados if re.match(r"0x[0-9a-f]{8}\b", dado, re.I)), "")[:60]
+                    achados.append((hora, "Windows", f"{explicacao} (evento {numero}{', código ' + codigo if codigo and explicacao == 'tela azul' else ''})"))
+    return sorted(achados, key=lambda item: item[0], reverse=True)
+
+
+def placa_de_video():
+    import winreg
+    raiz, placas = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", []
+    for i in range(6):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{raiz}\\{i:04d}") as chave:
+                placas.append(f"{winreg.QueryValueEx(chave, 'DriverDesc')[0]}, driver {winreg.QueryValueEx(chave, 'DriverVersion')[0]} de {winreg.QueryValueEx(chave, 'DriverDate')[0]}")
+        except OSError:
+            continue
+    return "; ".join(placas)
+
+
+def dados_do_diagnostico(nome=""):
+    """Só o que ajuda no diagnóstico: nada de pastas, arquivos ou nome do usuário."""
+    memoria = _Memoria()
+    memoria.tamanho = ctypes.sizeof(memoria)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memoria))
+    versao, frente, erros = sys.getwindowsversion(), janela_da_frente(), []
+    try:
+        erros = erros_do_windows()
+    except Exception as erro:
+        print(f"(Não consegui ler os registros do Windows: {erro})")
+    if nome:
+        partes = {palavra for palavra in nome_falado(nome).split() if len(palavra) > 2} or {nome_falado(nome)}
+        junto = lambda texto: nome_falado(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", texto))
+        dele = [item for item in erros if any(parte in junto(item[1]) for parte in partes)]
+        erros = dele + [item for item in erros if item not in dele]
+    linhas = [f"Windows {versao.major}, compilação {versao.build}", f"Placa de vídeo: {placa_de_video() or 'não identificada'}",
+              f"Memória: {memoria.total / 2**30:.0f} GB, {memoria.uso} por cento em uso", f"Processador em {uso_do_processador()} por cento",
+              f"Espaço livre no disco do Windows: {shutil.disk_usage(os.environ.get('SYSTEMDRIVE', 'C:') + chr(92)).free / 2**30:.0f} GB"]
+    if nome:
+        linhas.append(f"Programa com problema: {nome}")
+    if frente:
+        linhas.append(f"Programa na frente agora: {frente[0]}")
+    linhas.append("Falhas anotadas pelo Windows nas últimas 48 horas:" if erros else "O Windows não anotou nenhuma falha nas últimas 48 horas.")
+    repetidas = collections.Counter(item[2] for item in erros)
+    for descricao in list(dict.fromkeys(item[2] for item in erros))[:10]:
+        hora = max(item[0] for item in erros if item[2] == descricao)
+        linhas.append(f"- {hora:%d/%m %H:%M}: {descricao}" + (f" ({repetidas[descricao]} vezes)" if repetidas[descricao] > 1 else ""))
+    return "\n".join(linhas)
+
+
+def diagnosticar(pedido, nome="", olhar=False):
+    imagem = None
+    if olhar:
+        falar("Olhando a sua tela.", na_barra=False)
+        imagem = foto_da_tela()
+        if not imagem:
+            falar("Não consegui ver a tela, ela veio preta. Se for um jogo em tela cheia, coloque em modo janela sem bordas.")
+            return
+        print("(Tirei uma foto da tela para esta análise. Ela não fica salva no computador.)")
+    pesquisador.perguntar(pedido, diagnostico={"dados": dados_do_diagnostico(nome), "imagem": base64.b64encode(imagem).decode() if imagem else None})
+
+
+def comando_de_diagnostico(comando):
+    """"Olha a minha tela" ou "por que o Rocket League fechou". Devolve False se não for com ele."""
+    global esperando_tela
+    comando = " ".join(comando.split()).strip(" .,!?")
+    esperava, esperando_tela = esperando_tela, None
+    if esperava and time.time() < esperava[1]:
+        if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            salvar_ajuste("olhar_tela", True)
+            diagnosticar(esperava[0], olhar=True)
+            return True
+        if re.match(r"(?:não|cancel\w+|deixa|nada|negativo)\b", comando):
+            falar("Certo, não vou olhar.")
+            return True
+    if NAO_OLHAR.fullmatch(comando):
+        salvar_ajuste("olhar_tela", False)
+        falar("Certo. Só olho se você pedir, e vou perguntar antes.")
+        return True
+    if re.search(ANOTAR, comando) or re.search(r"\b(?:me lembr\w+|não (?:olh|ve|vê|analis)\w*)\b", comando) or len(comando.split()) > 30:
+        return False
+    olhar, nome = bool(OLHAR_TELA.search(comando) or ERRO_AQUI.fullmatch(comando)), ""
+    if not olhar:
+        achado = COM_PROBLEMA.fullmatch(comando)
+        if not achado or not (achado["mal"] or re.search(r"\bdiagn[oó]stic|de errado\b", comando)):
+            return False
+        nome = re.sub(INICIO_DO_ITEM, "", achado["nome"] + " ").strip()
+        if re.fullmatch(r"(?:jogo|game|computador|pc|windows|máquina|notebook)", nome):
+            pass
+        else:
+            certos = [item for item in achar_varios(nome, programas()) if item.lower() not in SITES]
+            if len(certos) != 1 or len(nome.split()) > 5:
+                return False  # não é programa daqui: a pergunta é para a IA
+            nome = certos[0]
+    if not (pesquisador and pesquisador.configurada()):
+        falar("Para diagnosticar, falta configurar a pesquisa. Diga: configurar pesquisa.")
+        return True
+    if not olhar:
+        diagnosticar(comando, nome)
+        return True
+    if not ler_ajustes().get("olhar_tela") or pesquisador.continuando:  # primeira vez, ou dito sem chamar pelo nome
+        falar("Posso olhar a sua tela? A foto vai para a IA do Google. Feche antes o que for particular."
+              if not ler_ajustes().get("olhar_tela") else "Posso olhar a sua tela?")
+        esperando_tela = comando, time.time() + 60
+        return True
+    diagnosticar(comando, olhar=True)
+    return True
+
+
 # ---------- Memória ----------
 ARQUIVO_MEMORIAS = os.path.join(PASTA, "memorias.json")  # só neste computador
 MAX_MEMORIAS = 60
@@ -3402,10 +3631,10 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando)
+    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -4312,6 +4541,7 @@ class Janela:
                 ("Histórico de pesquisas", lambda: self.pedir("histórico")),
                 ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")),
                 ("Meus modos", lambda: self.pedir("meus modos")), None,
+                ("Olhar a tela e achar o erro", lambda: self.pedir("olha a minha tela e diagnostica o erro")),
                 ("Ler meus e-mails", lambda: self.pedir("meus e-mails")),
                 ("Marcar todos os e-mails como lidos", lambda: self.pedir("marca todos os e-mails como lidos")))
 
@@ -5092,7 +5322,7 @@ def trabalhar(janela):
                 else:
                     global modo_ligado
                     ativo = executar(comando)
-                    if montando_modo or esperando_sim:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
+                    if montando_modo or esperando_sim or esperando_tela:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
                         conversando = falado or bool(microfone and janela.ouvindo)
                     elif modo_ligado:
                         conversando = False
