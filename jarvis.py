@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import winsound
 import xml.etree.ElementTree
 from email.header import decode_header, make_header
 from email.utils import parseaddr
@@ -441,6 +442,172 @@ def falar_tarefas():
     falar(f"Você tem {quantas}: " + "; ".join(tarefas[:5]) + "." + resto, na_barra=False)
 
 
+ARQUIVO_LEMBRETES = os.path.join(PASTA, "lembretes.json")
+QUANTIDADES = {**NUMEROS, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10, "onze": 11, "doze": 12,
+               "quinze": 15, "vinte": 20, "trinta": 30}
+QUANTIDADE = r"(\d+|" + "|".join(QUANTIDADES) + ")"
+LEMBRAR = (r"(?:por favor,? )?(?:me )?(?:lembr(?:a|e|ar)\b(?:[- ]me\b)?|(?P<alarme>acord(?:a|e|ar)\b(?:[- ]me\b)?)"
+           r"|(?:(?:cri(?:a|e|ar)|coloc(?:a|ar)|coloque|bot(?:a|ar)|p[oõ]e|faz|marc(?:a|ar))(?: um| o)? )?"
+           r"(?:lembrete|(?P<timer>timer|temporizador|alarme|despertador))\b)\s*(?P<pedido>.*)")
+
+
+def quantidade(texto):
+    return int(texto) if texto.isdigit() else QUANTIDADES[texto]
+
+
+def entender_horario(pedido, agora):
+    """Separa 'tomar água às 15 horas' em (quando, 'tomar água'). quando é None se não houver horário."""
+    resto, quando = pedido, None
+    duracao = re.search(r"\b(?:em|daqui(?: a)?|de|para|por)? ?(?:" + QUANTIDADE + r" (segundo|minuto|hora)s?( e meia)?|(meia hora))\b",
+                        pedido)
+    relogio = re.search(r"\b(?:às|as|à|ao|a) (?:(meio[- ]dia)|(meia[- ]noite)|" + QUANTIDADE +
+                        r"(?:(?::|h)(\d{2})|(?: horas?)? e (meia|\d{1,2})(?: minutos?)?)?(?: horas?|h)?)"
+                        r"(?: da (manhã|tarde|noite))?(?!\w)", pedido)
+    if duracao and not (relogio and relogio.start() <= duracao.start()):
+        segundos = 1800 if duracao[4] else quantidade(duracao[1]) * {"segundo": 1, "minuto": 60, "hora": 3600}[duracao[2]]
+        if duracao[3]:
+            segundos += 1800 if duracao[2] == "hora" else 30
+        quando = agora + datetime.timedelta(seconds=segundos)
+        resto = pedido[:duracao.start()] + " " + pedido[duracao.end():]
+    elif relogio or "amanhã" in pedido:
+        amanha = "amanhã" in pedido
+        hora, minuto = 9, 0  # "amanhã", sem dizer a hora
+        certa = True
+        if relogio:
+            dia, noite, numero, doispontos, e_tanto, periodo = relogio.groups()
+            hora = 12 if dia else 0 if noite else quantidade(numero)
+            minuto = 30 if e_tanto == "meia" else int(doispontos or e_tanto or 0)
+            if hora == 24:
+                hora = 0
+            if hora > 23 or minuto > 59:
+                return None, pedido
+            if periodo in ("tarde", "noite") and hora < 12:
+                hora += 12
+            certa = bool(dia or noite or periodo) or hora > 12 or hora == 0
+            resto = pedido[:relogio.start()] + " " + pedido[relogio.end():]
+        quando = agora.replace(hour=hora, minute=minuto, second=0, microsecond=0)
+        if amanha:
+            quando += datetime.timedelta(days=1)
+            if not certa and hora < 7:  # "amanhã às 3" costuma ser da tarde
+                quando += datetime.timedelta(hours=12)
+        elif quando <= agora:
+            quando += datetime.timedelta(hours=12 if not certa and hora < 12 else 24)
+            if quando <= agora:
+                quando += datetime.timedelta(hours=12)
+    resto = re.sub(r"\b(?:amanhã|hoje)\b", " ", resto)
+    resto = re.sub(r"\s+", " ", resto).strip(" ,.")
+    return quando, re.sub(r"^(?:(?:de|do|da|que|para|pra)\b\s*)+", "", resto).strip()
+
+
+def ler_lembretes():
+    try:
+        with open(ARQUIVO_LEMBRETES, encoding="utf-8") as arquivo:
+            return json.load(arquivo)
+    except (OSError, ValueError):
+        return []
+
+
+def salvar_lembretes(lembretes):
+    with open(ARQUIVO_LEMBRETES + ".novo", "w", encoding="utf-8") as arquivo:
+        json.dump(lembretes, arquivo, ensure_ascii=False, indent=1)
+    os.replace(ARQUIVO_LEMBRETES + ".novo", ARQUIVO_LEMBRETES)
+
+
+def dizer_quando(quando, agora):
+    dias = (quando.date() - agora.date()).days
+    return {0: "", 1: "amanhã "}.get(dias, f"dia {quando:%d/%m} ") + f"às {quando:%H:%M}"
+
+
+def criar_lembrete(achado):
+    agora = datetime.datetime.now()
+    quando, texto = entender_horario(achado["pedido"], agora)
+    if not quando:
+        falar("Diga também o horário. Por exemplo: me lembra de beber água em dez minutos.")
+        return
+    texto = texto or ("Tempo esgotado" if achado["timer"] in ("timer", "temporizador")
+                      else "Hora do alarme" if achado["timer"] or achado["alarme"] else "Lembrete")
+    texto = texto[0].upper() + texto[1:]
+    salvar_lembretes(ler_lembretes() + [{"quando": quando.timestamp(), "texto": texto}])
+    falta = (quando - agora).total_seconds()
+    if falta < 60:
+        falar(f"Certo. Aviso em {round(falta)} segundos: {texto}.")
+    else:
+        falar(f"Certo. Aviso {dizer_quando(quando, agora)}: {texto}.")
+
+
+def falar_lembretes():
+    lembretes = sorted(ler_lembretes(), key=lambda lembrete: lembrete["quando"])
+    if not lembretes:
+        falar("Você não tem lembretes.")
+        return
+    agora = datetime.datetime.now()
+    falar("Seus lembretes: " + "; ".join(
+        f"{dizer_quando(datetime.datetime.fromtimestamp(item['quando']), agora)}, {item['texto']}"
+        for item in lembretes[:3]) + ".")
+
+
+def cancelar_lembretes(todos):
+    lembretes = ler_lembretes()
+    if not lembretes:
+        falar("Você não tem lembretes.")
+    elif todos:
+        salvar_lembretes([])
+        falar("Lembretes cancelados.")
+    else:
+        ultimo = lembretes.pop()
+        salvar_lembretes(lembretes)
+        falar(f"Cancelado: {ultimo['texto']}.")
+
+
+def avisar_lembretes():
+    """Chamada o tempo todo: avisa o que já passou da hora, até o que venceu com o Jarvis fechado."""
+    lembretes = ler_lembretes()
+    vencidos = [item for item in lembretes if item["quando"] <= time.time()]
+    if not vencidos:
+        return
+    salvar_lembretes([item for item in lembretes if item not in vencidos])
+    for item in vencidos:
+        mostrar_barra("lembrete", item)
+        try:
+            winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS)
+        except RuntimeError:
+            pass  # sem saída de som, o aviso ainda aparece na barra
+        atraso = time.time() - item["quando"] > 120
+        hora = f"{datetime.datetime.fromtimestamp(item['quando']):%H:%M}"
+        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False)
+    mostrar_barra("fim")
+
+
+def apertar(tecla, vezes=1):
+    """Aperta uma tecla de mídia do teclado, como volume e próxima música."""
+    for _ in range(vezes):
+        win32api.keybd_event(tecla, 0, 0, 0)
+        win32api.keybd_event(tecla, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def mudar_volume(comando):
+    nivel = re.search(r"\b(\d{1,3})\b", comando)
+    if re.search(r"\b(?:aument\w*|sob[ea]|subir|mais)\b", comando) and not nivel:
+        apertar(win32con.VK_VOLUME_UP, 5)
+    elif re.search(r"\b(?:abaix\w*|baix\w*|diminu\w*|menos)\b", comando) and not nivel:
+        apertar(win32con.VK_VOLUME_DOWN, 5)
+    elif nivel and int(nivel[1]) <= 100:
+        apertar(win32con.VK_VOLUME_DOWN, 50)  # cada toque muda 2%
+        apertar(win32con.VK_VOLUME_UP, int(nivel[1]) // 2)
+    elif re.search(r"\bmudo\b", comando):
+        apertar(win32con.VK_VOLUME_MUTE)
+        return
+    else:
+        falar("Diga aumentar, abaixar ou um número de zero a cem.")
+        return
+    falar("Volume ajustado.")
+
+
+AJUDA = ("que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
+         "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
+         "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
+
+
 def buscar_noticias(assunto=""):
     """As três primeiras manchetes do Google Notícias."""
     endereco = "https://news.google.com/rss" + ("/search" if assunto else "")
@@ -486,7 +653,26 @@ def executar(comando):
     anotar = None if respondendo else re.search(ANOTAR, comando)
     concluir = None if respondendo else re.search(CONCLUIR, comando)
 
-    if anotar:  # vem primeiro: "anota pesquisar preço" é tarefa, não pesquisa
+    lembrar = None if respondendo else re.match(LEMBRAR, comando)
+    cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
+
+    if cancelar:
+        cancelar_lembretes(todos=cancelar[1].endswith("s") or "todos" in comando)
+    elif re.search(r"\bmeus lembretes\b|\b(?:quais|ver|lista\w*|mostr\w+)\b.*\blembretes\b", comando):
+        falar_lembretes()
+    elif lembrar:
+        criar_lembrete(lembrar)
+    elif re.search(r"\bvolume\b|\bmudo\b|\b(?:aument\w*|abaix\w*|diminu\w*) o som\b", comando) and not re.search(r"\bto(?:c|qu)", comando):
+        mudar_volume(comando)
+    elif re.search(r"\b(?:próxima|pul(?:a|ar|e)) (?:a |essa |esta )?(?:música|faixa)\b|^(?:próxima|pula|pular)$", comando):
+        apertar(win32con.VK_MEDIA_NEXT_TRACK)
+    elif re.search(r"\b(?:música|faixa) anterior\b|\bvolt(?:a|ar) a música\b", comando):
+        apertar(win32con.VK_MEDIA_PREV_TRACK, 2)  # o primeiro toque só volta ao começo
+    elif re.search(r"\bo que você (?:sabe|pode|consegue)\b|^ajuda$|\b(?:seus|lista de) comandos\b", comando):
+        mostrar_barra("ajuda")
+        print("\n".join(AJUDA))
+        falar("Estes são alguns comandos, senhor.", na_barra=False)
+    elif anotar:  # antes das pesquisas: "anota pesquisar preço" é tarefa, não pesquisa
         anotar_tarefa(anotar.group(1).strip())
     elif concluir:
         concluir_tarefa(concluir.group(1).strip(" .,"))
@@ -696,7 +882,7 @@ class Bandeja:
 class Barra:
     """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
     LARGURA, ALTURA = 520, 220
-    CARTOES = ("hora", "clima", "tarefas", "noticias")  # os outros estados são uma linha de texto
+    CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"
     DIAS = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
@@ -731,13 +917,18 @@ class Barra:
 
     def mostrar(self, estado, dados=None):
         if estado == "fim":  # o Jarvis terminou: os cartões ficam mais tempo para dar para ler
-            self.some_em = time.time() + (6 if self.estado in self.CARTOES else 1.5)
+            self.some_em = time.time() + ({"lembrete": 30, "ajuda": 15}.get(self.estado, 6)
+                                          if self.estado in self.CARTOES else 1.5)
             return
         self.estado, self.dados, self.some_em = estado, dados, None
         if estado == "clima":
             self.alvo = (480, 184)
         elif estado == "hora":
             self.alvo = (300, 84)
+        elif estado == "lembrete":
+            self.alvo = (400, 84)
+        elif estado == "ajuda":
+            self.alvo = (440, 46 + 23 * len(AJUDA))
         elif estado == "tarefas":
             self.alvo = (400, 50 + 26 * max(1, min(len(dados), 5)) + (18 if len(dados) > 5 else 0))
         elif estado == "noticias":
@@ -851,6 +1042,20 @@ class Barra:
         final = self.tela.itemcget(medida, "text")
         self.tela.delete(medida)
         return final
+
+    def pintar_lembrete(self, x1, x2, altura):
+        hora = datetime.datetime.fromtimestamp(self.dados["quando"])
+        self.reator(x1 + 44, altura / 2, 20)
+        self.tela.create_text(x1 + 84, 28, text=f"LEMBRETE  ·  {hora:%H:%M}", anchor="w", fill=AZUL,
+                              font=("Segoe UI", 9, "bold"))
+        self.tela.create_text(x1 + 84, 52, text=self.encurtar(self.dados["texto"], ("Segoe UI", 14, "bold"), x2 - x1 - 108),
+                              anchor="w", fill=TEXTO, font=("Segoe UI", 14, "bold"))
+
+    def pintar_ajuda(self, x1, x2, altura):
+        self.reator(x1 + 26, 20, 8)
+        self.tela.create_text(x1 + 44, 20, text='DIGA "JARVIS" E...', anchor="w", fill=AZUL, font=("Segoe UI", 10, "bold"))
+        for i, linha in enumerate(AJUDA):
+            self.tela.create_text(x1 + 44, 48 + 23 * i, text=linha, anchor="w", fill=TEXTO, font=("Segoe UI", 10))
 
     def pintar_tarefas(self, x1, x2, altura):
         c = self.tela
@@ -1074,6 +1279,7 @@ def trabalhar(janela):
 
         ativo = True
         while ativo:
+            avisar_lembretes()
             try:
                 comando = janela.fila_comandos.get_nowait()
             except queue.Empty:
