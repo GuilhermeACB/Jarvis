@@ -797,7 +797,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         if not avisou and "\n\n" in corpo_.strip() and not DESISTIU.search(corpo_.strip().split("\n\n")[0]):
             avisou.append(True)
             dizer("comeco", resumo=montar(corpo_.strip().split("\n\n")[0], busca, "")["resumo"])
-    conversa, cobrada, obrigar = do_comeco(), False, False
+    conversa, cobrada, obrigar, primeiro = do_comeco(), False, False, None
     while True:
         resta = PRAZO - (time.time() - comeco)
         if resta < 5:
@@ -837,6 +837,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             continue
         texto = "".join(parte.get("text", "") for parte in partes if not parte.get("thought")).strip()
         entendido, texto = separar(texto)
+        primeiro = entendido = primeiro or entendido  # ao cobrar de novo, a última frase já não é a do usuário
         if continuando and texto.strip(" .*\"").upper() == "IGNORAR":
             return {"ignorar": True, "texto": ""}
         if entendido:  # a fala veio torta, mas o que se quis perguntar tem fonte oficial

@@ -725,10 +725,10 @@ def controlar_spotify(acao):
 
 # Frases inteiras, para "volta a tocar" não virar o nome de uma música
 EDUCADO = r"(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|agora|vai|então|aí|e|ei|já|jarvis|me) )*"
-RESTO = r"(?: (?:por favor|agora|aí|pra mim|para mim|já|jarvis|um pouco|um pouquinho|no spotify|do spotify|rapidinho))*"
+RESTO = r"(?: (?:por favor|agora|aí|pra mim|para mim|já|jarvis|um pouco|um pouquinho|imediatamente|logo|chefe|no spotify|do spotify|rapidinho))*"
 A_MUSICA = r"(?:(?:a|o|essa|esse|esta|este|minha|mesma|as) )*(?:músicas?|musicas?|som|faixa|canção|play ?list|spotify)"
 PAUSAR = re.compile(EDUCADO + r"(?:(?:d[áaê]r? |coloc\w+ |bot\w+ |p[oõ]e )?(?:um |uma |em |na |no |o |a )?(?:paus(?:a|ar|e|ou|o|ada|es)|pauser?)(?: " + A_MUSICA + r")?|"
-                    r"(?:par[ae]r?|interromp\w+|deslig\w+|cort\w+|segur\w+|silenci\w+) (?:(?:de )?tocar(?: " + A_MUSICA + r")?|(?:com )?" + A_MUSICA + r"))" + RESTO)
+                    r"(?:par[ae]r?|interromp\w+|deslig\w+|fech\w+|encerr\w+|cort\w+|segur\w+|silenci\w+) (?:(?:de )?tocar(?: " + A_MUSICA + r")?|(?:com )?" + A_MUSICA + r"))" + RESTO)
 ONDE_PAROU = (r"(?: (?:de )?(?:de novo|novamente|outra vez|de volta|onde (?:parou|estava|tava)|de onde (?:parou|estava|tava)|"
               r"(?:que|o que|a que) (?:eu |você |já |se )*(?:estava|tava|paus\w+|par\w+|ouvia|tocava)(?: (?:tocando|ouvindo|escutando|pausad\w+))?))*")
 RETOMAR = re.compile(EDUCADO + r"(?:"
@@ -1874,8 +1874,12 @@ def comando_de_abrir(comando):
 
 
 # ---------- Controlar o computador ----------
-CORTESIA = r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|já|jarvis) )*"
+CORTESIA = (r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|já|jarvis|é|pra|para|ped\w+|falei|mandei|"
+            r"disse|(?:es)?tou|tô|ei) )*")
 FECHAR = re.compile(CORTESIA + r"(?P<acao>fech(?:a|ar|e|ou)|minimiz(?:a|ar|e)) (?P<nome>.+)")
+# Estes verbos servem para outras coisas: só valem com o nome de um programa
+ENCERRAR_PROGRAMA = re.compile(CORTESIA + r"(?:encerr\w+|finaliz\w+|termin\w+|mat(?:a|ar|e)|tir(?:a|ar|e)|deslig\w+|sa(?:i|ir|ia)(?= d[oae]\b)) (?P<nome>.+)")
+NAO_E_PROGRAMA = r"\b(?:lembretes?|alarmes?|despertador|timer|tarefas?|conversa|papo|assunto|pesquisa|aba|abas|jarvis|músicas?|som|volume|voz|microfone|pausa|print)\b"
 PRINT = re.compile(CORTESIA + r"(?:(?:tir\w+|faz\w*|faça|bat\w+|salv\w+|captur\w+|d[áa]r?) )?(?:(?:um|uma|o|a) )?"
                    r"(?:prints?(?: ?screen)?|captura|foto|screenshot|tela)(?: (?:d?[aeo]|dessa|desta|minha))?(?: (?:tela|computador|pc))?(?: (?:por favor|agora|aí|pra mim))*")
 BLOQUEAR = re.compile(CORTESIA + r"(?:bloque\w+|tranc\w+|trav\w+) (?:(?:o|a|meu|minha) )?(?:computador|pc|tela|máquina|windows|notebook)\b.*")
@@ -1959,9 +1963,14 @@ def achar_janelas(nome):
     return (achado[0], [janela for _, grupo, janela in abertas if grupo == achado[1]]) if achado else (None, [])
 
 
+def nome_do_programa(nome):
+    """Tira o que é só jeito de falar: "aí o meu spotify por favor" -> "spotify"."""
+    nome = re.sub(r"(?:[, ]+(?:pra mim|para mim|por favor|agora|aí|jarvis|imediatamente|já|logo))+$", "", nome).strip(" .,!?")
+    return re.sub(r"^(?:(?:o|a|os|as|meu|minha|aplicativo|app|programa|jogo|do|da|de|aí|logo|já|agora|pra mim|para mim|por favor) )+(?=\w)", "", nome)
+
+
 def fechar_ou_minimizar(acao, nome):
-    nome = re.sub(r"(?:[, ]+(?:pra mim|para mim|por favor|agora|aí|jarvis))+$", "", nome).strip(" .,!?")
-    nome = re.sub(r"^(?:(?:o|a|os|as|meu|minha|aplicativo|app|programa|jogo|do|da|de) )+(?=\w)", "", nome)
+    nome = nome_do_programa(nome)
     if acao.startswith("minimiz") and re.fullmatch(r"(?:tudo|todas?(?: as)? janelas?|janelas)", nome):
         import win32com.client
         win32com.client.Dispatch("Shell.Application").MinimizeAll()
@@ -2093,10 +2102,16 @@ def comando_do_computador(comando):
         tirar_print()
         return True
     if achado := FECHAR.match(comando):
-        if re.search(r"\b(?:lembretes?|alarmes?|tarefas?|conversa|assunto|pesquisa|aba|abas|jarvis)\b", achado["nome"]):
+        if re.search(NAO_E_PROGRAMA, achado["nome"]):
             return False
         fechar_ou_minimizar(achado["acao"], achado["nome"])
         return True
+    achado = ENCERRAR_PROGRAMA.match(comando)
+    if achado and not re.search(NAO_E_PROGRAMA, achado["nome"]):
+        nome = nome_do_programa(achado["nome"])
+        if achar_janelas(nome)[1] or achar_programa(nome, programas()):
+            fechar_ou_minimizar("fecha", nome)
+            return True
     return False
 
 
@@ -2254,7 +2269,11 @@ def executar(comando):
 
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
-    if not respondendo and (comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
+    if respondendo and (comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+                        or comando_de_abrir(comando)):
+        pass
+    elif not respondendo and (comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
