@@ -1982,6 +1982,14 @@ def salvar_tarefas(tarefas):
 
 
 def anotar_tarefa(texto):
+    global esperando_tarefa, tarefa_recente
+    # "Anota uma tarefa para mim" ainda não diz qual é a tarefa
+    texto = re.sub(r"^(?:(?:(?:a |uma |minha |outra )?(?:nova )?tarefa|(?:para|pra) mim|por favor|aí|que é|de que)\b[:, ]*)+", "", texto).strip(" .,:")
+    if not texto:
+        falar("Qual é a tarefa?")
+        esperando_tarefa = "nova", time.time() + 30
+        return
+    tarefa_recente = time.time()
     tarefas = ler_tarefas() + [texto[0].upper() + texto[1:]]
     salvar_tarefas(tarefas)
     mostrar_barra("tarefas", tarefas)
@@ -2009,8 +2017,118 @@ def concluir_tarefa(pedido):
     falar(f"Concluída: {feita}.", na_barra=False, pessoal=True)
 
 
+esperando_tarefa = None   # ("nova" ou "tirar", até quando vale a resposta)
+tarefa_recente = 0        # quando falou de tarefas: logo depois, "apaga essa" é a tarefa
+tarefas_tiradas = []      # as últimas que saíram, para "volta a tarefa"
+_TIRAR_TAREFA = r"(?:tir|retir|remov|apag|exclu|delet|cancel|risc|elimin|limp|esvazi|zer|conclu|finaliz|termin|complet)\w*"
+TIRAR_TAREFA = re.compile(r"(?:(?:jarvis|aí|cara|mano|então|por favor|você|pode|poderia|consegue|me|eu|já|quero|queria|preciso|que|agora|e|ó|olha) )*" + _TIRAR_TAREFA + r" (?P<alvo>.+)")
+TAREFA_FEITA = re.compile(r"(?:(?:jarvis|marca|marcar|marque|pode|a|minha) )*tarefa (?P<alvo>.+?) (?:(?:já|está|tá|foi|como) )*(?:feita|concluída|pronta|terminada)")
+VOLTAR_TAREFA = re.compile(r"(?:(?:jarvis|pode|por favor) )*(?:volt|recuper|desfaz|restaur|traz)\w* (?:de volta )?(?:(?:a|as|o|essa|minha|minhas|última|lista|de) )*tarefas?(?: de volta)?")
+# O que não diz qual é a tarefa
+_SOBRA_TAREFA = (r"\b(?:tarefas?|listas?|d?[ao]s?|de|n[ao]s?|minhas?|meus?|ess[ea]s?|est[ea]s?|dess[ea]s?|aquel[ea]s?|el[ea]s?|isso|uma|número|que|eu|você|acab\w+|anot\w+|salv\w+|coloc\w+|"
+                 r"adicion\w+|cri(?:ei|ou)|está|tá|tem|aí|lá|ali|aqui|por favor|agora|já|jarvis|para mim|pra mim|chamada|feita|concluída)\b")
+
+
+def qual_tarefa(alvo, tarefas):
+    """Posições das tarefas pedidas; None se o pedido não diz qual."""
+    if re.search(r"\b(?:tod[ao]s|tudo|toda a lista|lista (?:toda|inteira))\b", alvo):
+        return list(range(len(tarefas)))
+    if re.search(r"\búltima\b", alvo):
+        return [len(tarefas) - 1]
+    numero = re.fullmatch(r"(?:(?:a|o|as|minha|essa|de|da|lista) )*(?:tarefa )?(?:(?:de )?número )?(\d+|" + "|".join(NUMEROS) + r")(?: tarefa)?(?: (?:da (?:minha )?lista|por favor|aí))*", alvo)
+    if numero and not re.match(r"(?:\w+ )*?uma? tarefa\b", alvo):  # "uma tarefa" não é a número um
+        posicao = int(numero[1]) if numero[1].isdigit() else NUMEROS[numero[1]]
+        return [posicao - 1] if 1 <= posicao <= len(tarefas) else []
+    nomes = [sem_enfeite(tarefa) for tarefa in tarefas]
+    dito = re.sub(r"^(?:(?:a|o|minha|essa|d[aeo]|tarefa) )+", "", alvo)
+    iguais = [i for i, nome in enumerate(nomes) if nome == sem_enfeite(dito)]
+    if iguais:
+        return iguais[:1]
+    palavras = set(sem_enfeite(re.sub(_SOBRA_TAREFA, " ", alvo)).split())
+    if not palavras:
+        return None
+    return ([i for i, nome in enumerate(nomes) if palavras <= set(nome.split())]
+            or [i for i, nome in enumerate(nomes) if parecidos(" ".join(palavras_em_ordem(alvo)), nome) >= 0.8])
+
+
+def palavras_em_ordem(alvo):
+    return sem_enfeite(re.sub(_SOBRA_TAREFA, " ", alvo)).split()
+
+
+def tirar_tarefas(alvo):
+    """Tira a tarefa pedida. Se houver mais de uma e não der para saber qual, pergunta."""
+    global esperando_tarefa, tarefa_recente, tarefas_tiradas
+    tarefas, tarefa_recente = ler_tarefas(), time.time()
+    if not tarefas:
+        mostrar_barra("tarefas", tarefas)
+        falar("Sua lista está vazia.", na_barra=False)
+        return
+    achadas = qual_tarefa(alvo, tarefas)
+    if achadas is None:  # não disse qual: "apaga a tarefa" com uma só, ou "apaga minhas tarefas"
+        achadas = list(range(len(tarefas))) if len(tarefas) == 1 or re.search(r"\btarefas\b", alvo) and not re.search(r"\buma\b", alvo) else []
+        vago = not achadas
+    else:
+        vago = len(achadas) > 1 and not re.search(r"\b(?:tod[ao]s?|tudo|inteira)\b", alvo)
+    if vago:
+        mostrar_barra("tarefas", tarefas)
+        opcoes = achadas or range(len(tarefas))
+        falar("Qual delas? " + "; ".join(f"{i + 1}, {tarefas[i]}" for i in list(opcoes)[:5]) + ".", na_barra=False, pessoal=True)
+        esperando_tarefa = "tirar", time.time() + 30
+        return
+    if not achadas:
+        mostrar_barra("tarefas", tarefas)
+        falar("Não encontrei essa tarefa.", na_barra=False)
+        return
+    tarefas_tiradas = [tarefas[i] for i in achadas]
+    ficam = [tarefa for i, tarefa in enumerate(tarefas) if i not in achadas]
+    salvar_tarefas(ficam)
+    mostrar_barra("tarefas", ficam)
+    falar(f"Pronto, tirei {tarefas_tiradas[0]}." if len(achadas) == 1 else f"Pronto, tirei as {len(achadas)} tarefas. Se foi sem querer, diga: volta as tarefas.",
+          na_barra=False, pessoal=True)
+
+
+def comando_de_tarefa(comando):
+    """Tirar e devolver tarefas, e a resposta de "qual tarefa?". Devolve False se não for com ele."""
+    global esperando_tarefa, tarefas_tiradas
+    comando = " ".join(comando.split()).strip(" .,!?")
+    esperava, esperando_tarefa = esperando_tarefa, None
+    if re.search(r"\b(?:gerenciador|barra) de tarefas\b", comando):
+        return False
+    if VOLTAR_TAREFA.fullmatch(comando) and tarefas_tiradas:
+        tarefas = ler_tarefas() + tarefas_tiradas
+        tarefas_tiradas = []
+        salvar_tarefas(tarefas)
+        mostrar_barra("tarefas", tarefas)
+        falar("Pronto, está de volta na lista.", na_barra=False)
+        return True
+    outro = re.search(r"\b(?:lembretes?|alarmes?|despertador|timer|modos?|e-?mails?|memórias?|m[úu]sicas?|abas?)\b", comando)
+    tirar = TIRAR_TAREFA.fullmatch(comando)
+    if tirar and re.search(r"\btarefas?\b", tirar["alvo"]) and not re.search(r"\b(?:lembretes?|alarmes?|timer)\b", comando):
+        tirar_tarefas(tirar["alvo"])
+        return True
+    if feita := TAREFA_FEITA.fullmatch(comando):
+        tirar_tarefas(feita["alvo"])
+        return True
+    if tirar and not outro and time.time() - tarefa_recente < 120 and (qual_tarefa(tirar["alvo"], ler_tarefas()) or re.fullmatch(
+            r"(?:ess[ae]|est[ae]|el[ae]|isso)(?: (?:aí|por favor|agora|pra mim|para mim))*", tirar["alvo"])):
+        tirar_tarefas(tirar["alvo"])  # acabou de falar de tarefas: "apaga essa"
+        return True
+    if esperava and time.time() < esperava[1]:
+        if re.fullmatch(r"(?:não|nenhuma|nada|cancela|cancelar|deixa|esquece)(?: (?:isso|não|quieto|pra lá|para lá|mais))*", comando):
+            falar("Certo.")
+            return True
+        if esperava[0] == "nova" and not re.match(INTERROGATIVA, comando, re.I) and not re.search(ANOTAR, comando):
+            anotar_tarefa(comando)
+            return True
+        if esperava[0] == "tirar" and qual_tarefa(comando, ler_tarefas()):
+            tirar_tarefas(comando)
+            return True
+    return False
+
+
 def falar_tarefas():
-    tarefas = ler_tarefas()
+    global tarefa_recente
+    tarefas, tarefa_recente = ler_tarefas(), time.time()
     mostrar_barra("tarefas", tarefas)
     if not tarefas:
         falar("Sua lista está vazia.", na_barra=False)
@@ -2624,7 +2742,7 @@ ASSUNTOS = (
     ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
     ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
                              "me lembra de (algo) a cada hora", "meus lembretes")),
-    ("Tarefas e listas", ("anota (tarefa)", "minhas tarefas", "concluir tarefa (número)", "coloca (item) na lista de compras", "minha lista de compras", "bom dia")),
+    ("Tarefas e listas", ("anota (tarefa)", "minhas tarefas", "remove a tarefa (nome ou número)", "volta a tarefa", "coloca (item) na lista de compras", "minha lista de compras", "bom dia")),
     ("E-mail", ("meus e-mails", "lê o último e-mail", "lê o e-mail do (nome)", "marca todos os e-mails como lidos")),
     ("Jogos e sorteios", ("ganhei", "perdi", "como está o placar", "inicia o cronômetro", "cara ou coroa", "joga um dado", "escolhe entre (isso) e (aquilo)")),
     ("Contas, datas e notícias", ("quanto é (conta)", "quantos dias faltam para (data)", "que horas são", "previsão do tempo", "notícias", "cotação do dólar")),
@@ -3651,8 +3769,8 @@ desligamento = None   # {"acao", "quando", "avisou"}: marcado para depois
 
 
 def esquecer_confirmacao():
-    global esperando_sim, montando_modo, esperando_tela
-    esperando_sim = montando_modo = esperando_tela = None
+    global esperando_sim, montando_modo, esperando_tela, esperando_tarefa
+    esperando_sim = montando_modo = esperando_tela = esperando_tarefa = None
 
 
 def caminho_do_processo(janela):
@@ -5582,8 +5700,8 @@ def tirar_xingo(comando):
 def executar(comando):
     """Executa o comando, ou os comandos ditos juntos. Devolve False quando for para encerrar."""
     comando = tirar_xingo(comando)
-    registrar("Você", "(pedido particular)" if PARTICULAR.search(comando) else comando)
-    partes = [comando] if aguardando_musica or montando_modo else separar_pedidos(comando)
+    registrar("Você", "(pedido particular)" if esperando_tarefa or PARTICULAR.search(comando) else comando)
+    partes = [comando] if aguardando_musica or montando_modo or esperando_tarefa else separar_pedidos(comando)
     for i, parte in enumerate(partes):
         antes = esperando_sim, esperando_tela
         parte, numero = trocar_ele(parte), getattr(pesquisador, "numero", 0)
@@ -5622,7 +5740,7 @@ def executar_um(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_do_dia_a_dia(comando) or mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (comando_de_tarefa(comando) or comando_do_dia_a_dia(comando) or mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -7366,7 +7484,7 @@ def trabalhar(janela):
                 else:
                     global modo_ligado
                     ativo = executar(comando)
-                    if montando_modo or esperando_sim or esperando_tela:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
+                    if montando_modo or esperando_sim or esperando_tela or esperando_tarefa:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
                         conversando = falado or bool(microfone and janela.ouvindo)
                     elif modo_ligado:
                         conversando = False
