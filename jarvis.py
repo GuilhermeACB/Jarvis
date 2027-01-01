@@ -10,6 +10,7 @@ import hashlib
 import http.server
 import imaplib
 import json
+import math
 import os
 import queue
 import re
@@ -20,10 +21,12 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import tkinter.font
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree
 from email.header import decode_header, make_header
 from email.utils import parseaddr
 
@@ -76,8 +79,14 @@ def falar_neural(texto):
         return False
 
 
-def falar(texto):
+def mostrar_barra(estado, dados=None):
+    """Mostra algo na barra do topo da tela. A janela troca esta função ao abrir."""
+
+
+def falar(texto, na_barra=True):
     print(f"JARVIS: {texto}")
+    if na_barra:
+        mostrar_barra("fala", texto)
     if not falar_neural(texto):
         voz.Speak(texto)
 
@@ -291,6 +300,180 @@ def controlar_spotify(acao):
         falar("Não consegui controlar o Spotify.")
 
 
+ARQUIVO_CIDADE = os.path.join(PASTA, "cidade.txt")
+CLIMAS = {0: ("céu limpo", "sol"), 1: ("quase sem nuvens", "sol"), 2: ("parcialmente nublado", "parcial"),
+          3: ("nublado", "nuvem"), 45: ("neblina", "nuvem"), 48: ("neblina", "nuvem"),
+          **dict.fromkeys((51, 53, 55, 56, 57), ("garoa", "chuva")),
+          **dict.fromkeys((61, 63, 65, 66, 67), ("chuva", "chuva")),
+          **dict.fromkeys((71, 73, 75, 77, 85, 86), ("neve", "nuvem")),
+          **dict.fromkeys((80, 81, 82), ("pancadas de chuva", "chuva")),
+          **dict.fromkeys((95, 96, 99), ("tempestade", "raio"))}
+
+
+def descrever_clima(codigo, dia=1):
+    texto, desenho = CLIMAS.get(codigo, ("tempo indefinido", "nuvem"))
+    return texto, "lua" if desenho == "sol" and not dia else desenho
+
+
+def baixar_json(endereco, **campos):
+    with urllib.request.urlopen(endereco + "?" + urllib.parse.urlencode(campos), timeout=10) as resposta:
+        return json.load(resposta)
+
+
+def buscar_clima(lugar):
+    """Previsão do Open-Meteo para 'Cidade' ou 'Cidade, Estado'. None se não achar a cidade."""
+    nome, _, estado = (parte.strip() for parte in lugar.partition(","))
+    achados = baixar_json("https://geocoding-api.open-meteo.com/v1/search",
+                          name=nome, count=10, language="pt").get("results", [])
+    if not achados:
+        return None
+    local = next((a for a in achados if estado and a.get("admin1", "").lower() == estado.lower()), achados[0])
+    dados = baixar_json("https://api.open-meteo.com/v1/forecast",
+                        latitude=local["latitude"], longitude=local["longitude"], timezone="auto", forecast_days=3,
+                        current="temperature_2m,apparent_temperature,weather_code,is_day",
+                        hourly="temperature_2m,precipitation_probability,weather_code,is_day",
+                        daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code")
+    agora, horas, dias = dados["current"], dados["hourly"], dados["daily"]
+    inicio = next(i for i, hora in enumerate(horas["time"]) if hora > agora["time"])
+    texto, desenho = descrever_clima(agora["weather_code"], agora["is_day"])
+    return {
+        "cidade": local["name"], "graus": round(agora["temperature_2m"]), "texto": texto, "desenho": desenho,
+        "sensacao": round(agora["apparent_temperature"]),
+        "dias": [{"max": round(dias["temperature_2m_max"][i]), "min": round(dias["temperature_2m_min"][i]),
+                  "chuva": dias["precipitation_probability_max"][i] or 0,
+                  "texto": descrever_clima(dias["weather_code"][i])[0]} for i in (0, 1)],
+        "horas": [{"hora": horas["time"][i][11:13] + "h", "graus": round(horas["temperature_2m"][i]),
+                   "chuva": horas["precipitation_probability"][i] or 0,
+                   "desenho": descrever_clima(horas["weather_code"][i], horas["is_day"][i])[1]}
+                  for i in range(inicio, inicio + 10, 2)],
+    }
+
+
+def falar_clima(comando):
+    outra = re.search(r"\bem (.+)", comando)
+    lugar = re.sub(r"\b(?:hoje|amanhã|agora)\b", "", outra.group(1)).strip(" ?.,") if outra else ""
+    try:
+        if not lugar:
+            if not os.path.exists(ARQUIVO_CIDADE):
+                falar("Falta configurar a sua cidade.")
+                return
+            with open(ARQUIVO_CIDADE, encoding="utf-8-sig") as arquivo:
+                lugar = arquivo.read().strip()
+        clima = buscar_clima(lugar)
+    except Exception as erro:
+        print(f"Erro no clima: {erro}")
+        falar("Não consegui ver a previsão do tempo.")
+        return
+    if not clima:
+        falar("Não encontrei essa cidade.")
+        return
+    mostrar_barra("clima", clima)
+    hoje, amanha = clima["dias"]
+    if "amanhã" in comando:
+        falar(f"Amanhã em {clima['cidade']}: {amanha['texto']}, com mínima de {amanha['min']} e máxima de "
+              f"{amanha['max']} graus. Chance de chuva: {amanha['chuva']} por cento.", na_barra=False)
+    else:
+        falar(f"Agora em {clima['cidade']}: {clima['graus']} graus, {clima['texto']}. Hoje a máxima é de "
+              f"{hoje['max']} graus, com {hoje['chuva']} por cento de chance de chuva.", na_barra=False)
+
+
+PEDIDO_CLIMA = (r"\b(?:clima|temperatura|previsão|chover|chuva|chovendo)\b|\b(?:o|do) tempo\b|^tempo\b"
+                r"|\b(?:fazendo|fazer) (?:frio|calor)\b")
+
+
+ARQUIVO_TAREFAS = os.path.join(PASTA, "tarefas.txt")
+NUMEROS = {"um": 1, "uma": 1, "primeira": 1, "dois": 2, "duas": 2, "segunda": 2, "três": 3, "terceira": 3,
+           "quatro": 4, "quarta": 4, "cinco": 5, "quinta": 5}
+ANOTAR = r"\b(?:anot(?:a|ar|e)|adicion(?:a|ar|e))\b(?: aí)?(?: (?:a |uma )?tarefa)?[:,]? (.+)"
+CONCLUIR = (r"\b(?:conclu(?:ir|i|í|a)|terminei|risc(?:a|ar|que)|(?:remov(?:e|er|a)|apag(?:a|ar|ue)) (?:a )?tarefa)\b"
+            r"(?: (?:a |de )?tarefa)?(?: (?:a|o|de|número))? (.+)")
+
+
+def ler_tarefas():
+    if not os.path.exists(ARQUIVO_TAREFAS):
+        return []
+    with open(ARQUIVO_TAREFAS, encoding="utf-8-sig") as arquivo:
+        return [linha.strip() for linha in arquivo if linha.strip()]
+
+
+def salvar_tarefas(tarefas):
+    with open(ARQUIVO_TAREFAS + ".novo", "w", encoding="utf-8") as arquivo:
+        arquivo.write("".join(tarefa + "\n" for tarefa in tarefas))
+    os.replace(ARQUIVO_TAREFAS + ".novo", ARQUIVO_TAREFAS)
+
+
+def anotar_tarefa(texto):
+    tarefas = ler_tarefas() + [texto[0].upper() + texto[1:]]
+    salvar_tarefas(tarefas)
+    mostrar_barra("tarefas", tarefas)
+    falar("Anotado, senhor.", na_barra=False)
+
+
+def concluir_tarefa(pedido):
+    """Tira da lista pelo número ou pelas palavras; na dúvida, não mexe em nada."""
+    tarefas = ler_tarefas()
+    numero = int(pedido) if pedido.isdigit() else NUMEROS.get(pedido)
+    if numero:
+        achadas = [numero - 1] if numero <= len(tarefas) else []
+    else:
+        palavras = set(re.findall(r"\w{3,}", pedido))
+        achadas = [i for i, tarefa in enumerate(tarefas)
+                   if palavras and palavras <= set(re.findall(r"\w{3,}", tarefa.lower()))]
+    if len(achadas) != 1:
+        mostrar_barra("tarefas", tarefas)
+        falar("Mais de uma tarefa combina. Diga o número." if achadas else "Não encontrei essa tarefa.",
+              na_barra=False)
+        return
+    feita = tarefas.pop(achadas[0])
+    salvar_tarefas(tarefas)
+    mostrar_barra("tarefas", tarefas)
+    falar(f"Concluída: {feita}.", na_barra=False)
+
+
+def falar_tarefas():
+    tarefas = ler_tarefas()
+    mostrar_barra("tarefas", tarefas)
+    if not tarefas:
+        falar("Sua lista está vazia.", na_barra=False)
+        return
+    resto = f" E mais {len(tarefas) - 5}." if len(tarefas) > 5 else ""
+    quantas = "uma tarefa" if len(tarefas) == 1 else f"{len(tarefas)} tarefas"
+    falar(f"Você tem {quantas}: " + "; ".join(tarefas[:5]) + "." + resto, na_barra=False)
+
+
+def buscar_noticias(assunto=""):
+    """As três primeiras manchetes do Google Notícias."""
+    endereco = "https://news.google.com/rss" + ("/search" if assunto else "")
+    campos = {"hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419", **({"q": assunto} if assunto else {})}
+    with urllib.request.urlopen(endereco + "?" + urllib.parse.urlencode(campos), timeout=10) as resposta:
+        itens = xml.etree.ElementTree.fromstring(resposta.read()).iter("item")
+    noticias = []
+    for item in itens:
+        fonte = item.findtext("source") or ""
+        titulo = (item.findtext("title") or "").strip().removesuffix(" - " + fonte)
+        if titulo:
+            noticias.append({"titulo": titulo, "fonte": fonte, "link": item.findtext("link") or ""})
+        if len(noticias) == 3:
+            break
+    return noticias
+
+
+def falar_noticias(comando):
+    assunto = re.search(r"\bsobre (.+)", comando)
+    try:
+        noticias = buscar_noticias(assunto.group(1).strip() if assunto else "")
+    except Exception as erro:
+        print(f"Erro nas notícias: {erro}")
+        falar("Não consegui buscar as notícias.")
+        return
+    if not noticias:
+        falar("Não encontrei notícias.")
+        return
+    for i, noticia in enumerate(noticias):
+        mostrar_barra("noticias", {"lista": noticias, "atual": i})
+        falar(noticia["titulo"], na_barra=False)
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -300,7 +483,14 @@ def executar(comando):
     respondendo, aguardando_musica = aguardando_musica, False
     musica = re.search(r"\b(?:tocar?|toque|coloc(?:a|ar)|coloque|bot(?:a|ar)|bote)\b\s*(.*)", comando)
 
-    if respondendo and re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá)", comando):
+    anotar = None if respondendo else re.search(ANOTAR, comando)
+    concluir = None if respondendo else re.search(CONCLUIR, comando)
+
+    if anotar:  # vem primeiro: "anota pesquisar preço" é tarefa, não pesquisa
+        anotar_tarefa(anotar.group(1).strip())
+    elif concluir:
+        concluir_tarefa(concluir.group(1).strip(" .,"))
+    elif respondendo and re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá)", comando):
         falar("Certo.")
     elif re.search(r"\b(?:pausa|pausar|pause|para a música|parar a música)\b", comando):
         controlar_spotify("pause")
@@ -330,6 +520,12 @@ def executar(comando):
         termo = pesquisa.group(1)
         falar(f"Pesquisando {termo}")
         webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote_plus(termo))
+    elif re.search(r"\btarefas?\b|\bmeu dia\b", comando):
+        falar_tarefas()
+    elif re.search(r"\b(?:notícias?|manchetes?)\b", comando):
+        falar_noticias(comando)
+    elif re.search(PEDIDO_CLIMA, comando):
+        falar_clima(comando)
     elif "spotify" in comando:
         abrir_app("spotify:", "https://open.spotify.com")
         falar("Qual música, senhor?")
@@ -355,9 +551,11 @@ def executar(comando):
         falar("Abrindo a calculadora")
         os.startfile("calc.exe")
     elif "hora" in comando:
-        falar(datetime.datetime.now().strftime("Agora são %H:%M"))
+        mostrar_barra("hora")
+        falar(datetime.datetime.now().strftime("Agora são %H:%M"), na_barra=False)
     elif "data" in comando or "que dia" in comando:
-        falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"))
+        mostrar_barra("hora")
+        falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
     elif re.search(r"\b(sair|desligar|encerrar|tchau)\b", comando):
         falar("Até logo, senhor.")
         return False
@@ -495,6 +693,223 @@ class Bandeja:
             self.thread.join(3)
 
 
+class Barra:
+    """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
+    LARGURA, ALTURA = 520, 220
+    CARTOES = ("hora", "clima", "tarefas", "noticias")  # os outros estados são uma linha de texto
+    TRANSPARENTE = "#010203"
+    CAIXA = "#13283c"
+    DIAS = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+    def __init__(self, raiz, ao_clicar):
+        self.topo = tk.Toplevel(raiz, bg=self.TRANSPARENTE)
+        self.topo.withdraw()
+        self.topo.overrideredirect(True)
+        self.topo.attributes("-topmost", True, "-transparentcolor", self.TRANSPARENTE)
+        x = (self.topo.winfo_screenwidth() - self.LARGURA) // 2
+        self.topo.geometry(f"{self.LARGURA}x{self.ALTURA}+{x}+0")
+        self.tela = tk.Canvas(self.topo, bg=self.TRANSPARENTE, highlightthickness=0, cursor="hand2")
+        self.tela.pack(fill="both", expand=True)
+        self.ao_clicar = ao_clicar
+        self.tela.bind("<Button-1>", self.clicou)
+        self.tela.bind("<Button-3>", lambda evento: self.esconder())
+        self.estado, self.dados = None, None
+        self.tamanho = self.alvo = (120, 8)
+        self.some_em = None
+        self.visivel = False
+        self.passo = 0
+
+    def clicou(self, evento):
+        """Clique numa manchete abre a notícia; no resto da barra, abre o Jarvis."""
+        linha = (evento.y - 36) // 54
+        noticias = self.dados["lista"] if self.estado == "noticias" else []
+        self.esconder()
+        if 0 <= linha < len(noticias) and noticias[linha]["link"].startswith("https://"):
+            webbrowser.open(noticias[linha]["link"])
+        else:
+            self.ao_clicar()
+
+    def mostrar(self, estado, dados=None):
+        if estado == "fim":  # o Jarvis terminou: os cartões ficam mais tempo para dar para ler
+            self.some_em = time.time() + (6 if self.estado in self.CARTOES else 1.5)
+            return
+        self.estado, self.dados, self.some_em = estado, dados, None
+        if estado == "clima":
+            self.alvo = (480, 184)
+        elif estado == "hora":
+            self.alvo = (300, 84)
+        elif estado == "tarefas":
+            self.alvo = (400, 50 + 26 * max(1, min(len(dados), 5)) + (18 if len(dados) > 5 else 0))
+        elif estado == "noticias":
+            self.alvo = (500, 46 + 54 * len(dados["lista"]))
+        else:
+            texto = self.texto()
+            medida = self.tela.create_text(0, 0, text=texto, font=("Segoe UI", 11), width=380)
+            esquerda, cima, direita, baixo = self.tela.bbox(medida)
+            self.tela.delete(medida)
+            self.alvo = (max(260, direita - esquerda + 90), baixo - cima + 26)
+        if not self.visivel:
+            self.visivel = True
+            self.tamanho = (120, 8)
+            self.topo.deiconify()
+            self.topo.attributes("-topmost", True)
+            self.animar()
+
+    def texto(self):
+        texto = {"ouvindo": "Pode falar...", "pensando": self.dados, "fala": self.dados}[self.estado] or ""
+        return texto if len(texto) <= 150 else texto[:147] + "..."
+
+    def esconder(self):
+        self.visivel = False
+        self.estado = None
+        self.topo.withdraw()
+
+    def animar(self):
+        if not self.visivel:
+            return
+        self.passo += 1
+        saindo = self.some_em is not None and time.time() > self.some_em
+        alvo = (120, 0) if saindo else self.alvo
+        self.tamanho = tuple(a if abs(a - t) < 2 else t + (a - t) * 0.3 for t, a in zip(self.tamanho, alvo))
+        if saindo and self.tamanho[1] < 4:
+            self.esconder()
+            return
+        self.desenhar(pronto=self.tamanho == self.alvo and not saindo)
+        self.topo.after(25, self.animar)
+
+    def desenhar(self, pronto):
+        c, (largura, altura) = self.tela, self.tamanho
+        c.delete("all")
+        x1, x2 = (self.LARGURA - largura) / 2, (self.LARGURA + largura) / 2
+        raio = min(18, altura / 2)
+        # Só os cantos de baixo são redondos: a barra sai do topo da tela
+        pontos = [x1, -4, x2, -4]
+        for centro, inicio in ((x2 - raio, 0), (x1 + raio, 90)):
+            for grau in range(inicio, inicio + 91, 10):
+                angulo = math.radians(grau)
+                pontos += [centro + raio * math.cos(angulo), altura - raio + raio * math.sin(angulo)]
+        c.create_polygon(pontos, fill=FUNDO, outline=AZUL, width=2)
+        if pronto:
+            getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(x1, x2, altura)
+
+    def reator(self, x, y, raio):
+        brilho = abs(self.passo % 40 - 20) / 20
+        self.tela.create_oval(x - raio, y - raio, x + raio, y + raio, outline=AZUL, width=2)
+        r = raio * (0.3 + 0.25 * brilho)
+        self.tela.create_oval(x - r, y - r, x + r, y + r, fill="#bff3ff", outline="")
+
+    def pintar_linha(self, x1, x2, altura):
+        self.reator(x1 + 24, altura / 2, 10)
+        cor = APAGADO if self.estado == "pensando" else TEXTO
+        self.tela.create_text(x1 + 46, altura / 2, text=self.texto(), anchor="w", fill=cor,
+                              font=("Segoe UI", 11), width=380)
+        for i in range(4):  # ondinhas de voz
+            h = 2 + 5 * abs(((self.passo + i * 7) % 24) - 12) / 12
+            x = x2 - 30 + i * 5
+            self.tela.create_line(x, altura / 2 - h, x, altura / 2 + h, fill=AZUL, width=2)
+
+    def pintar_hora(self, x1, x2, altura):
+        agora = datetime.datetime.now()
+        self.reator(x1 + 44, altura / 2, 20)
+        self.tela.create_text(x1 + 84, altura / 2 - 11, text=agora.strftime("%H:%M"), anchor="w", fill=TEXTO,
+                              font=("Segoe UI", 24, "bold"))
+        self.tela.create_text(x1 + 86, altura / 2 + 21, text=f"{self.DIAS[agora.weekday()]}, {agora:%d/%m/%Y}",
+                              anchor="w", fill=AZUL, font=("Segoe UI", 10))
+
+    def pintar_clima(self, x1, x2, altura):
+        c, d = self.tela, self.dados
+        hoje = d["dias"][0]
+        self.desenho(d["desenho"], x1 + 46, 42, 1.5)
+        c.create_text(x1 + 86, 32, text=f"{d['graus']}°", anchor="w", fill=TEXTO, font=("Segoe UI", 24, "bold"))
+        c.create_text(x1 + 88, 64, text=d["texto"].capitalize(), anchor="w", fill=APAGADO, font=("Segoe UI", 9))
+        c.create_text(x2 - 20, 24, text=d["cidade"], anchor="e", fill=AZUL, font=("Segoe UI", 12, "bold"))
+        c.create_text(x2 - 20, 45, text=f"Máx {hoje['max']}°  ·  Mín {hoje['min']}°", anchor="e", fill=TEXTO,
+                      font=("Segoe UI", 9))
+        c.create_text(x2 - 20, 64, text=f"Chuva {hoje['chuva']}%  ·  Sensação {d['sensacao']}°", anchor="e",
+                      fill=APAGADO, font=("Segoe UI", 9))
+        vao = (x2 - x1 - 32) / 5
+        for i, hora in enumerate(d["horas"]):
+            x = x1 + 16 + vao * (i + 0.5)
+            c.create_rectangle(x - vao / 2 + 4, 82, x + vao / 2 - 4, altura - 12, fill=self.CAIXA, outline="")
+            c.create_text(x, 94, text=hora["hora"], fill=APAGADO, font=("Segoe UI", 8))
+            self.desenho(hora["desenho"], x, 117, 0.75)
+            c.create_text(x, 142, text=f"{hora['graus']}°", fill=TEXTO, font=("Segoe UI", 11, "bold"))
+            c.create_text(x, 160, text=f"{hora['chuva']}%", fill=AZUL, font=("Segoe UI", 8))
+
+    def encurtar(self, texto, fonte, largura, linhas=1):
+        """Corta o texto com reticências até caber no número de linhas."""
+        medida = self.tela.create_text(0, 0, text=texto, font=fonte, anchor="nw", width=0 if linhas == 1 else largura)
+        limite = tk.font.Font(font=fonte).metrics("linespace") * linhas + 4
+
+        def cabe():
+            x1, y1, x2, y2 = self.tela.bbox(medida)
+            return x2 - x1 <= largura + 4 and y2 - y1 <= limite
+        curto = texto
+        while not cabe() and len(curto) > 1:
+            curto = curto[:-1]
+            self.tela.itemconfig(medida, text=curto.rstrip() + "...")
+        final = self.tela.itemcget(medida, "text")
+        self.tela.delete(medida)
+        return final
+
+    def pintar_tarefas(self, x1, x2, altura):
+        c = self.tela
+        self.reator(x1 + 26, 22, 8)
+        c.create_text(x1 + 44, 22, text="SEU DIA", anchor="w", fill=AZUL, font=("Segoe UI", 10, "bold"))
+        if not self.dados:
+            c.create_text(x1 + 44, 52, text="Nenhuma tarefa por aqui.", anchor="w", fill=APAGADO, font=("Segoe UI", 11))
+        for i, tarefa in enumerate(self.dados[:5]):
+            y = 52 + 26 * i
+            c.create_oval(x1 + 18, y - 8, x1 + 34, y + 8, outline=AZUL, width=1)
+            c.create_text(x1 + 26, y, text=str(i + 1), fill=AZUL, font=("Segoe UI", 8))
+            c.create_text(x1 + 44, y, text=self.encurtar(tarefa, ("Segoe UI", 11), x2 - x1 - 64), anchor="w",
+                          fill=TEXTO, font=("Segoe UI", 11))
+        if len(self.dados) > 5:
+            c.create_text(x1 + 44, altura - 16, text=f"e mais {len(self.dados) - 5}", anchor="w", fill=APAGADO,
+                          font=("Segoe UI", 9))
+
+    def pintar_noticias(self, x1, x2, altura):
+        c = self.tela
+        self.reator(x1 + 26, 20, 8)
+        c.create_text(x1 + 44, 20, text="NOTÍCIAS", anchor="w", fill=AZUL, font=("Segoe UI", 10, "bold"))
+        c.create_text(x2 - 20, 20, text="clique para abrir", anchor="e", fill=APAGADO, font=("Segoe UI", 8))
+        for i, noticia in enumerate(self.dados["lista"]):
+            y, lendo = 36 + 54 * i, i == self.dados["atual"]
+            c.create_rectangle(x1 + 12, y + 2, x2 - 12, y + 51, fill=self.CAIXA if lendo else FUNDO, outline="")
+            if lendo:
+                c.create_rectangle(x1 + 12, y + 2, x1 + 15, y + 51, fill=AZUL, outline="")
+            c.create_text(x1 + 24, y + 3, text=self.encurtar(noticia["titulo"], ("Segoe UI", 9), x2 - x1 - 48, 2),
+                          anchor="nw", width=x2 - x1 - 46, fill=TEXTO, font=("Segoe UI", 9))
+            c.create_text(x1 + 24, y + 43, text=noticia["fonte"], anchor="w", fill=AZUL if lendo else APAGADO,
+                          font=("Segoe UI", 7))
+
+    def desenho(self, tipo, x, y, escala):
+        """Sol, lua, nuvem, chuva ou raio, desenhados em volta de (x, y)."""
+        def bola(dx, dy, raio, cor):
+            self.tela.create_oval(x + (dx - raio) * escala, y + (dy - raio) * escala,
+                                  x + (dx + raio) * escala, y + (dy + raio) * escala, fill=cor, outline="")
+        fundo = FUNDO if escala > 1 else self.CAIXA
+        if tipo == "sol":
+            bola(0, 0, 11, "#ffcf4a")
+        elif tipo == "lua":
+            bola(0, 0, 11, "#e8eefc")
+            bola(5, -4, 9, fundo)
+        else:
+            if tipo == "parcial":
+                bola(7, -7, 8, "#ffcf4a")
+            nuvem = "#c9d6e2" if tipo in ("parcial", "nuvem") else "#8fa3b5"
+            for dx, dy, raio in ((-8, 2, 7), (0, -2, 9), (9, 2, 7), (0, 4, 6)):
+                bola(dx, dy, raio, nuvem)
+            if tipo == "chuva":
+                for dx in (-7, 0, 7):
+                    self.tela.create_line(x + dx * escala, y + 12 * escala, x + (dx - 3) * escala, y + 18 * escala,
+                                          fill=AZUL, width=2)
+            elif tipo == "raio":
+                pontos = ((2, 6), (-4, 14), (1, 14), (-2, 21), (6, 11), (1, 11))
+                self.tela.create_polygon([v for dx, dy in pontos for v in (x + dx * escala, y + dy * escala)],
+                                         fill="#ffcf4a")
+
+
 class Janela:
     def __init__(self):
         self.fila_tela = queue.Queue()      # o que vai aparecer na janela
@@ -542,6 +957,7 @@ class Janela:
         icone = criar_icone()
         self.raiz.iconbitmap(icone)
         self.bandeja = Bandeja(self, icone)
+        self.barra = Barra(self.raiz, self.mostrar)
         self.raiz.protocol("WM_DELETE_WINDOW", self.esconder)
         self.raiz.bind("<Unmap>", self.minimizou)
 
@@ -608,7 +1024,10 @@ class Janela:
                 self.raiz.destroy()
                 return
             if isinstance(item, tuple):
-                self.status.config(text=item[0])
+                if len(item) == 1:
+                    self.status.config(text=item[0])
+                else:
+                    self.barra.mostrar(*item)
                 continue
             self.historico.config(state="normal")
             self.historico.insert("end", item, "jarvis" if item.startswith("JARVIS") else "")
@@ -651,6 +1070,7 @@ def trabalhar(janela):
         except (OSError, AttributeError):
             microfone = None
             falar("Sem microfone. Digite os comandos.")
+        mostrar_barra("fim")
 
         ativo = True
         while ativo:
@@ -671,14 +1091,19 @@ def trabalhar(janela):
                     if not comando:
                         falar("Sim, senhor?")
                         status("Pode falar...")
+                        mostrar_barra("ouvindo")
                         comando = ouvir(reconhecedor, microfone)
+                        if not comando:
+                            mostrar_barra("fim")
                 elif aguardando_musica and frase:
                     comando = frase
                 else:
                     continue
             if comando:
                 status("Processando...")
+                mostrar_barra("pensando", comando)
                 ativo = executar(comando)
+                mostrar_barra("fim")
         janela.fila_tela.put(None)  # "Jarvis, desligar" fecha a janela
     except Exception as erro:
         print(f"Erro: {erro}")
@@ -703,6 +1128,8 @@ def main():
         win32gui.PostMessage(aberto, win32con.WM_COMMAND, Bandeja.ABRIR, 0)
         return
     janela = Janela()
+    global mostrar_barra
+    mostrar_barra = lambda estado, dados=None: janela.fila_tela.put((estado, dados))
     saida = sys.stdout
     sys.stdout = janela
     console(False)
