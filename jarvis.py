@@ -67,6 +67,25 @@ VARIACOES = {
 }
 SAUDACOES = {"Bom dia": "Bom dia. Estou à sua disposição.", "Boa tarde": "Boa tarde. Estou à sua disposição.",
              "Boa noite": "Boa noite. Estou à sua disposição."}
+ARQUIVO_TRATAMENTO = os.path.join(PASTA, "tratamento.txt")  # como o usuário quer ser chamado; só neste computador
+
+
+def ler_tratamento():
+    try:
+        with open(ARQUIVO_TRATAMENTO, encoding="utf-8-sig") as arquivo:
+            return arquivo.read().strip()[:40] or "senhor"
+    except (OSError, UnicodeDecodeError):
+        return "senhor"
+
+
+tratamento = ler_tratamento()
+
+
+def com_tratamento(frase):
+    """Troca o "senhor" das frases do próprio Jarvis pelo jeito que o usuário escolheu."""
+    return re.sub(r"\b[Ss]enhor\b", lambda achado: tratamento[:1].upper() + tratamento[1:] if achado[0][0] == "S" else tratamento, frase)
+
+
 # Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
 # Só elas: textos com dados seus (e-mails, tarefas) nunca ficam guardados.
 FRASES_FIXAS = frozenset((
@@ -75,7 +94,7 @@ FRASES_FIXAS = frozenset((
     "Abrindo a calculadora", "Nenhum e-mail novo.", "Sua lista está vazia.", "Você não tem lembretes.",
     "Não encontrei essa tarefa.", "Pesquisa interrompida.", *SAUDACOES.values(),
     *(frase for lista in VARIACOES.values() for frase in lista)))
-locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS) if servico_de_voz else None
+locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS | {com_tratamento(frase) for frase in FRASES_FIXAS}) if servico_de_voz else None
 
 
 def saudacao():
@@ -99,6 +118,8 @@ def mostrar_barra(estado, dados=None):
 def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False):
     """Mostra o texto na hora e fala ao mesmo tempo."""
     texto = variar(texto)
+    if texto in FRASES_FIXAS:  # só nas frases dele: e-mails e notícias ficam como foram escritos
+        texto = com_tratamento(texto)
     if escrever:
         print(f"JARVIS: {texto}")
     if na_barra:
@@ -903,7 +924,7 @@ def avisar_lembretes():
             pass  # sem saída de som, o aviso ainda aparece na barra
         atraso = time.time() - item["quando"] > 120
         hora = f"{datetime.datetime.fromtimestamp(item['quando']):%H:%M}"
-        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False, tom="alerta", pessoal=True)
+        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"{com_tratamento('Senhor')}, {item['texto']}", na_barra=False, tom="alerta", pessoal=True)
     mostrar_barra("fim")
 
 
@@ -933,7 +954,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  configurar voz",
+         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
@@ -1168,6 +1189,7 @@ class Pesquisador:
         comeco, entregue, erro = time.time(), False, None
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado, "continuando": self.continuando,
+                                          "tratamento": tratamento,
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -1298,6 +1320,50 @@ def comando_de_voz(comando):
     return True
 
 
+# Nestes pedidos, "me chama de" e "esquece" fazem parte do nome da música, da tarefa ou da pesquisa
+OUTRO_PEDIDO = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|spotify|youtube|pesquis\w+|procur\w+|busc\w+|"
+                r"anot\w+|tarefas?|lembr\w+|alarmes?|timer|temporizador)\b")
+CHAMAR = r"\bme (?:cham(?:e|a|ar)|trat(?:e|a|ar)) (?:só |apenas )?(?:de|por|como) (?!volta\b|novo\b)(.+)"
+NAO_CHAMAR = r"\b(?:não (?:\w+ ){0,3}?|par[ae]r? de )me (?:cham|trat)\w+ (?:mais )?(?:de|por|como|assim)\b"
+SOBRA = (r"(?:[, ]+(?:agora|a partir de (?:agora|hoje)|de agora em diante|daqui (?:pra|para) (?:frente|a frente)|(?:é )?só isso|"
+         r"por favor|jarvis|tá(?: bom)?|ok|viu|beleza|sempre|hoje|entendeu|certo))+$")
+NOVA_CONVERSA = (r"\b(?:nov[oa]|outr[oa]) (?:ciclo(?: de conversas?)?|conversa|assunto)\b|"
+                 r"\b(?:mud\w+|troc\w+) de (?:assunto|conversa)\b|"
+                 r"\b(?:limp\w+|apag\w+|encerr\w+|sai(?:a|r)?|esque[cç]\w+) (?:d?(?:a|o|essa|esse|nossa|nosso)) (?:conversa|assunto)\b")
+ESQUECER = r"^(?:não |ah |tá |então |agora )*esque[cç](?:e|a) (?!de\b)"
+
+
+def comando_de_conversa(comando):
+    """Como chamar o usuário e quando largar o assunto. Fica aqui, e não na IA, que esquece e volta ao tema anterior."""
+    global tratamento
+    if re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando):
+        return False
+    esquecer = re.search(ESQUECER, comando) and not comando.startswith("não ")
+    if pesquisador and (esquecer or re.search(NOVA_CONVERSA, comando)):
+        pesquisador.parar()
+        pesquisador.sessao = []
+    achado = re.search(CHAMAR, comando)
+    if re.search(NAO_CHAMAR, comando):
+        novo = "senhor"
+    elif achado:
+        novo = re.sub(SOBRA, "", achado[1]).strip(" .,!?")
+        if not novo or len(novo.split()) > 4 or len(novo) > 40:
+            return False
+    elif re.search(NOVA_CONVERSA, comando) or (esquecer and len(comando.split()) <= 6):
+        falar("Assunto encerrado. Podemos começar de novo.")
+        return True
+    else:
+        return False
+    tratamento = novo
+    try:
+        with open(ARQUIVO_TRATAMENTO, "w", encoding="utf-8") as arquivo:
+            arquivo.write(novo)
+    except OSError:
+        print("(Não consegui guardar isso; vale só até fechar o Jarvis.)")
+    falar(f"Como quiser, {novo}.")
+    return True
+
+
 def falar_historico():
     lista = ler_historico()
     if not lista:
@@ -1353,7 +1419,7 @@ def executar(comando):
     lembrar = None if respondendo else re.match(LEMBRAR, comando)
     cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
 
-    if not respondendo and (comando_de_voz(comando) or comando_de_pesquisa(comando)):
+    if not respondendo and (comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)):
         pass
     elif lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
         criar_lembrete(lembrar)

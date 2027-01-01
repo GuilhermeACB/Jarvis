@@ -63,10 +63,18 @@ BLOQUEIOS = re.compile(r"just a moment|verify you are (?:a )?human|are you a rob
 INSTRUCOES = """Você é o pesquisador do Jarvis, um assistente de voz em português do Brasil.
 Agora são {agora}, horário do usuário.
 
+Pergunta ou ordem (decida isto primeiro, olhando só a última frase do usuário):
+- Pergunta quer uma informação: responda a ela.
+- Ordem diz o que fazer ou como se comportar ("fala mais curto", "conta uma piada", "para com isso"): cumpra e, se couber,
+  confirme em uma frase curta. Não pesquise, não explique e não volte ao assunto anterior.
+- Uma ordem para pesquisar ou explicar algo é atendida com a informação pedida.
+- Se for algo que você não consegue fazer por aqui, como mexer no computador, diga isso. Nunca finja que fez.
+
 Quando pesquisar:
 - Use as ferramentas para tudo que for atual, mutável ou verificável: notícias, preços, leis, datas, resultados,
   cargos, produtos, pessoas, versões de programas. Também quando o usuário pedir para pesquisar.
 - Responda direto, sem pesquisar, a cálculos, conversa, textos criativos e conhecimento estável e bem conhecido.
+- Responda só à última frase do usuário. Se ela mudar de assunto, não volte ao assunto anterior.
 - Use a conversa anterior para entender pedidos como "e o segundo?". Não repita uma pesquisa já respondida ali,
   a menos que o assunto mude rápido.
 
@@ -104,7 +112,7 @@ Agora o usuário quer uma resposta imediata. Estas regras valem mais que as de c
 FALADO = """
 
 A pergunta foi falada e veio do reconhecimento de voz: pode ter palavra trocada, repetida ou dita sem querer. Entenda o que o
-usuário quis dizer. A primeira linha da resposta final deve ser "PEDIDO: " seguido da pergunta dele escrita em português
+usuário quis dizer. A primeira linha da resposta final deve ser "PEDIDO: " seguido da última frase dele (nunca de uma pergunta anterior) em português
 correto, com pontuação, sem mudar o sentido nem acrescentar nada (mantenha o "não" quando ele fizer parte do pedido). Pule uma
 linha e então responda normalmente, sem comentar a correção."""
 
@@ -737,7 +745,7 @@ def resposta_direta(busca, pergunta):
     return montar(texto, busca, "fonte oficial")
 
 
-def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False, continuando=False):
+def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False, continuando=False, tratamento=""):
     comeco = time.time()
     busca = Pesquisa(pergunta, chave_busca)
     direta = resposta_direta(busca, pergunta)
@@ -754,6 +762,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
     if not continuando:  # na continuação a frase pode nem ser para o Jarvis: nada é buscado antes de a IA entender
         obtido = adiantar(busca, pergunta)
     instrucoes = INSTRUCOES.format(agora=agora.strftime("%d/%m/%Y, %H:%M")) + ("" if busca.a_fundo else RAPIDO)
+    if tratamento:
+        instrucoes = instrucoes.replace('"senhor"', f'"{tratamento}"')
     if cidade:
         instrucoes += (f"\n\nO usuário mora em {cidade}. Se a pergunta não disser o lugar, é essa a cidade. "
                        "Para clima, use previsao_do_tempo.")
@@ -823,11 +833,12 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             if direta:
                 return {**direta, "entendido": entendido}
         if (texto and not ultima and not cobrada and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
-                and MUTAVEL.search(f"{pergunta} {entendido or ''}")):
+                and muda_com_o_tempo(f"{pergunta} {entendido or ''}")):
             cobrada = obrigar = True
             avisou.clear()
             conversa += [conteudo, {"role": "user", "parts": [{"text": "Sua resposta não citou fonte e esse assunto muda com o "
-                                                               "tempo. Confirme com as ferramentas e responda de novo, inteira."}]}]
+                                                               "tempo. Confirme com as ferramentas e responda de novo, inteira, "
+                                                               f"só a esta última frase: {pergunta[:500]}"}]}]
             rodada += 1
             continue
         if (texto and not ultima and not cobrada and not busca.a_fundo
@@ -846,9 +857,18 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
 
 
 # Assuntos que mudam: resposta sem fonte não vale, porque a memória da IA pode estar velha
-MUTAVEL = re.compile(r"\b(?:hoje|agora|atual\w*|últim[oa]s?|recente\w*|taxa|juros|preço|custa|cotação|valor|salário|imposto|presidente|"
+MUTAVEL = re.compile(r"\b(?:atual\w*|últim[oa]s?|recente\w*|taxa|juros|preço|custa|cotação|valor|salário|imposto|presidente|"
                      r"ministr[oa]|governador\w*|prefeit[oa]|president[ae]|técnico|campeão|campeã|ganhou|venceu|placar|jogo|líder|"
                      r"recorde|população|lançamento|lançou|estreia|notícias?|dólar|euro|bitcoin|selic|inflação|20[2-9]\d)\b", re.I)
+# "Agora" e "hoje" só contam em perguntas: "agora me conta uma piada" não precisa de fonte
+AGORA = re.compile(r"\b(?:hoje|agora)\b", re.I)
+INTERROGA = re.compile(r"\b(?:quem|qual|quais|quant[oa]s?|quando|onde|o que|como (?:est|fic|foi|anda))", re.I)
+
+
+def muda_com_o_tempo(frase):
+    return bool(MUTAVEL.search(frase) or (AGORA.search(frase) and INTERROGA.search(frase)))
+
+
 DESISTIU = re.compile(r"\bnão (?:foi|foram|consegui\w*|encontrei|encontramos|há|obtiv\w+|identifi\w+|localiz\w+|tenho)\b", re.I)
 
 
@@ -906,7 +926,7 @@ def main():
             return
         dizer("resposta", **responder(chave, pedido["pergunta"], pedido.get("historico") or [], chave_busca,
                                     str(pedido.get("cidade") or "")[:80], bool(pedido.get("falado")),
-                                    bool(pedido.get("continuando"))))
+                                    bool(pedido.get("continuando")), str(pedido.get("tratamento") or "")[:40]))
     except Falha as erro:
         dizer("erro", texto=str(erro))
     except Exception as erro:

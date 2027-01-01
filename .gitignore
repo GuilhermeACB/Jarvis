@@ -13,3 +13,6 @@ __pycache__/
 backups/
 Jarvis.exe
 *.bak
+
+# Como o usuario quer ser chamado
+tratamento.txt
