@@ -389,7 +389,7 @@ class FishAudio:
     def gerar(texto, config, tom, antes, depois, emitir, chave=None, paciencia=12):
         chave = chave or chave_fish()
         if not chave:
-            raise FalhaVoz("falta conectar a chave em Ajustar voz", 86400)
+            raise FalhaVoz("falta conectar a chave em Ajustes, Voz do Jarvis", 86400)
         # O modelo grátis não aceita mudar a velocidade. Colchetes seriam lidos como instrução de emoção.
         corpo = {"text": re.sub(r"[\[\]<>]", " ", por_extenso(texto)), "reference_id": config["voz_fish"], "format": "pcm",
                  "sample_rate": TAXA, "latency": "balanced"}
