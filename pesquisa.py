@@ -145,6 +145,13 @@ Lembrete final sobre o tom: responda como o amigo boca-suja, com pelo menos um p
 que ele tenha pedido para parar. Em morte, doença ou tristeza de verdade, nenhum palavrão. Não invente coisas que vocês
 teriam feito juntos nem lembranças que não estão na conversa. As suas respostas anteriores podem estar educadas demais; não copie o tom delas."""
 
+# Nestes assuntos o palavrão sai de cena
+TRISTE = re.compile(r"\b(?:morreu|morreram|faleceu|falecimento|luto|enterro|velório|suicíd\w+|me matar|câncer|uti|internad[oa]|hospital|acidente|"
+                    r"depress\w+|ansiedade|(?:está|tá|estou|tô|ficou) (?:muito )?(?:doente|mal|triste))\b", re.I)
+SERIO = """
+
+Lembrete final sobre o tom: o assunto é triste ou sério. Nenhum palavrão, nenhuma piada. Fale como um amigo de verdade: curto, calmo e acolhedor."""
+
 O_QUE_FAZ = """
 
 Seu nome é Jarvis e só Jarvis. O microfone às vezes escreve outro nome no lugar, como Charles, Chaves, Jarbas ou Travis: se ele
@@ -869,7 +876,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
     if continuando:
         instrucoes += CONTINUANDO
     if jeito != "formal":
-        instrucoes += BOCA_SUJA
+        instrucoes += SERIO if TRISTE.search(pergunta) else BOCA_SUJA
     avisou = []
 
     def ao_texto(parcial):
