@@ -7,8 +7,6 @@ import ctypes
 import datetime
 import email
 import hashlib
-import http.server
-import imaplib
 import json
 import math
 import os
@@ -34,7 +32,6 @@ from email.utils import parseaddr
 try:
     import speech_recognition as sr
     import win32api
-    import win32com.client
     import win32con
     import win32gui
 except ImportError as erro:
@@ -47,6 +44,7 @@ voz = None
 
 
 def criar_voz():
+    import win32com.client
     nova = win32com.client.Dispatch("SAPI.SpVoice")
     # Usa uma voz em português, se o Windows tiver uma instalada (416 = pt-BR)
     vozes_pt = nova.GetVoices("Language=416")
@@ -61,20 +59,50 @@ TOM = "-8Hz"
 VELOCIDADE = "+5%"
 
 
+# Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
+# Só elas: textos com dados seus (e-mails, tarefas) nunca ficam guardados.
+FRASES_FIXAS = frozenset((
+    "Sistemas online. Diga Jarvis seguido do comando.", "Sem microfone. Digite os comandos.", "Sim, senhor?", "Certo.", "Anotado, senhor.",
+    "Qual música, senhor?", "Volume ajustado.", "Ainda não sei fazer isso.", "Até logo, senhor.",
+    "Estes são alguns comandos, senhor.", "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube",
+    "Abrindo o Google", "Abrindo o bloco de notas", "Abrindo a calculadora", "Nenhum e-mail novo.",
+    "Sua lista está vazia.", "Você não tem lembretes.", "Não encontrei essa tarefa."))
+PASTA_VOZES = os.path.join(tempfile.gettempdir(), "jarvis_vozes")
+
+
+def tocar_audio(audio):
+    mci = ctypes.windll.winmm.mciSendStringW
+    if mci(f'open "{audio}" type mpegvideo alias fala', None, 0, None):
+        return False
+    try:
+        return mci("play fala wait", None, 0, None) == 0
+    finally:
+        mci("close fala", None, 0, None)
+
+
+def gerar_audio(texto, audio):
+    import edge_tts  # pesada (14 MB): só carrega quando há algo novo para falar
+    edge_tts.Communicate(texto, VOZ_NEURAL, pitch=TOM, rate=VELOCIDADE).save_sync(audio)
+
+
 def falar_neural(texto):
     """Fala com a voz neural. Devolve False se não der (sem internet ou sem edge-tts)."""
     try:
-        import edge_tts
+        if texto in FRASES_FIXAS:
+            chave = hashlib.sha256(f"{VOZ_NEURAL}{TOM}{VELOCIDADE}{texto}".encode()).hexdigest()[:20]
+            audio = os.path.join(PASTA_VOZES, chave + ".mp3")
+            if os.path.exists(audio):
+                if tocar_audio(audio):
+                    return True
+                os.remove(audio)  # arquivo estragado: gera de novo
+            os.makedirs(PASTA_VOZES, exist_ok=True)
+            gerar_audio(texto, audio + ".novo")
+            os.replace(audio + ".novo", audio)
+            return tocar_audio(audio)
         with tempfile.TemporaryDirectory() as pasta:
             audio = os.path.join(pasta, "fala.mp3")
-            edge_tts.Communicate(texto, VOZ_NEURAL, pitch=TOM, rate=VELOCIDADE).save_sync(audio)
-            mci = ctypes.windll.winmm.mciSendStringW
-            if mci(f'open "{audio}" type mpegvideo alias fala', None, 0, None):
-                return False
-            try:
-                return mci("play fala wait", None, 0, None) == 0
-            finally:
-                mci("close fala", None, 0, None)
+            gerar_audio(texto, audio)
+            return tocar_audio(audio)
     except Exception as erro:
         print(f"(voz neural indisponível: {erro})")
         return False
@@ -89,6 +117,8 @@ def falar(texto, na_barra=True):
     if na_barra:
         mostrar_barra("fala", texto)
     if not falar_neural(texto):
+        global voz
+        voz = voz or criar_voz()  # a voz do Windows só é carregada se a neural falhar
         voz.Speak(texto)
 
 
@@ -135,6 +165,7 @@ def ler_emails():
         with open(ARQUIVO_EMAIL, encoding="utf-8-sig") as arquivo:
             linhas = [linha.strip() for linha in arquivo if linha.strip()]
         endereco, senha = linhas[0], linhas[1].replace(" ", "")
+        import imaplib
         with imaplib.IMAP4_SSL("imap.gmail.com", timeout=20) as caixa:
             caixa.login(endereco, senha)
             caixa.select("INBOX", readonly=True)
@@ -191,6 +222,7 @@ def pedir_token(dados):
 
 def autorizar(client_id):
     """Abre o navegador uma vez para você permitir o Jarvis no Spotify."""
+    import http.server
     verificador = secrets.token_urlsafe(64)
     desafio = base64.urlsafe_b64encode(hashlib.sha256(verificador.encode()).digest()).decode().rstrip("=")
     estado = secrets.token_urlsafe(16)
@@ -974,6 +1006,8 @@ class Barra:
         self.some_em = None
         self.visivel = False
         self.passo = 0
+        self.desenhado = None  # o que já está na tela, para não redesenhar à toa
+        self.pulso, self.ondas = None, []
 
     def clicou(self, evento):
         """Clique numa manchete abre a notícia; no resto da barra, abre o Jarvis."""
@@ -991,6 +1025,7 @@ class Barra:
                                           if self.estado in self.CARTOES else 1.5)
             return
         self.estado, self.dados, self.some_em = estado, dados, None
+        self.desenhado = None
         if estado == "clima":
             self.alvo = (480, 184)
         elif estado == "hora":
@@ -1035,12 +1070,20 @@ class Barra:
         if saindo and self.tamanho[1] < 4:
             self.esconder()
             return
-        self.desenhar(pronto=self.tamanho == self.alvo and not saindo)
-        self.topo.after(25, self.animar)
+        pronto = self.tamanho == self.alvo and not saindo
+        cena = (self.tamanho, pronto, time.strftime("%H:%M") if self.estado == "hora" else None)
+        if cena != self.desenhado:
+            self.desenhar(pronto)
+            self.desenhado = cena
+        if pronto:  # parada, só o reator e as ondinhas se mexem, e metade dos quadros basta
+            self.passo += 1
+            self.mexer()
+        self.topo.after(50 if pronto else 25, self.animar)
 
     def desenhar(self, pronto):
         c, (largura, altura) = self.tela, self.tamanho
         c.delete("all")
+        self.pulso, self.ondas = None, []
         x1, x2 = (self.LARGURA - largura) / 2, (self.LARGURA + largura) / 2
         raio = min(18, altura / 2)
         # Só os cantos de baixo são redondos: a barra sai do topo da tela
@@ -1054,10 +1097,18 @@ class Barra:
             getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(x1, x2, altura)
 
     def reator(self, x, y, raio):
-        brilho = abs(self.passo % 40 - 20) / 20
         self.tela.create_oval(x - raio, y - raio, x + raio, y + raio, outline=AZUL, width=2)
-        r = raio * (0.3 + 0.25 * brilho)
-        self.tela.create_oval(x - r, y - r, x + r, y + r, fill="#bff3ff", outline="")
+        self.pulso = self.tela.create_oval(x, y, x, y, fill="#bff3ff", outline=""), x, y, raio
+
+    def mexer(self):
+        """Move o que já está desenhado, sem recriar nada."""
+        if self.pulso:
+            item, x, y, raio = self.pulso
+            r = raio * (0.3 + 0.25 * abs(self.passo % 40 - 20) / 20)
+            self.tela.coords(item, x - r, y - r, x + r, y + r)
+        for i, (item, x, y) in enumerate(self.ondas):
+            h = 2 + 5 * abs(((self.passo + i * 7) % 24) - 12) / 12
+            self.tela.coords(item, x, y - h, x, y + h)
 
     def pintar_linha(self, x1, x2, altura):
         self.reator(x1 + 24, altura / 2, 10)
@@ -1065,9 +1116,8 @@ class Barra:
         self.tela.create_text(x1 + 46, altura / 2, text=self.texto(), anchor="w", fill=cor,
                               font=("Segoe UI", 11), width=380)
         for i in range(4):  # ondinhas de voz
-            h = 2 + 5 * abs(((self.passo + i * 7) % 24) - 12) / 12
-            x = x2 - 30 + i * 5
-            self.tela.create_line(x, altura / 2 - h, x, altura / 2 + h, fill=AZUL, width=2)
+            x, y = x2 - 30 + i * 5, altura / 2
+            self.ondas.append((self.tela.create_line(x, y - 2, x, y + 2, fill=AZUL, width=2), x, y))
 
     def pintar_hora(self, x1, x2, altura):
         agora = datetime.datetime.now()
@@ -1183,6 +1233,9 @@ class Janela:
         self.linha = ""                     # pedaço de print() ainda sem fim de linha
         self.clima = None                   # None: buscando; {}: sem previsão
         self.painel_em = 0
+        self.painel_visto = None            # o que o painel mostra agora
+        self.conversa_velha = False         # há mensagem nova ainda não desenhada
+        self.arcos, self.nucleo = [], None  # partes do reator que se movem
 
         self.raiz = tk.Tk()
         self.raiz.withdraw()  # só aparece depois de pronta
@@ -1341,7 +1394,6 @@ class Janela:
             elif pedido == "sair":
                 self.raiz.destroy()
                 return
-        mudou = False
         while not self.fila_tela.empty():
             item = self.fila_tela.get()
             if item is None:
@@ -1353,10 +1405,11 @@ class Janela:
                 else:
                     self.barra.mostrar(*item)
                 continue
-            mudou = self.receber(item) or mudou
-        if mudou:
-            self.desenhar_conversa()
-        if self.raiz.state() != "withdrawn":
+            self.conversa_velha = self.receber(item) or self.conversa_velha
+        if self.raiz.state() != "withdrawn":  # escondida, não gasta nada desenhando
+            if self.conversa_velha:
+                self.conversa_velha = False
+                self.desenhar_conversa()
             self.desenhar()
         self.raiz.after(60, self.atualizar)
 
@@ -1397,23 +1450,29 @@ class Janela:
     def desenhar_reator(self, x, y):
         """Reator animado do peito do Homem de Ferro."""
         c = self.painel
-        c.delete("reator")
-        for raio, largura, cor in ((80, 1, "#12405a"), (62, 4, AZUL), (40, 2, "#1b6f8f")):
-            c.create_oval(x - raio, y - raio, x + raio, y + raio, outline=cor, width=largura, tags="reator")
-        for i in range(10):
-            c.create_arc(x - 72, y - 72, x + 72, y + 72, start=self.passo * 3 + i * 36, extent=18, style="arc",
-                         outline=AZUL, width=7, tags="reator")
+        if not self.nucleo:
+            for raio, largura, cor in ((80, 1, "#12405a"), (62, 4, AZUL), (40, 2, "#1b6f8f")):
+                c.create_oval(x - raio, y - raio, x + raio, y + raio, outline=cor, width=largura)
+            self.arcos = [c.create_arc(x - 72, y - 72, x + 72, y + 72, extent=18, style="arc", outline=AZUL, width=7)
+                          for _ in range(10)]
+            self.nucleo = c.create_oval(x, y, x, y, fill="#bff3ff", outline=AZUL, width=4)
+        for i, arco in enumerate(self.arcos):
+            c.itemconfig(arco, start=self.passo * 3 + i * 36)
         pulso = 19 + abs((self.passo % 30) - 15) / 3
-        c.create_oval(x - pulso, y - pulso, x + pulso, y + pulso, fill="#bff3ff", outline=AZUL, width=4, tags="reator")
+        c.coords(self.nucleo, x - pulso, y - pulso, x + pulso, y + pulso)
 
     def desenhar_painel(self):
         c, largura, altura = self.painel, self.LATERAL, self.painel.winfo_height()
+        agora, tarefas, todos = datetime.datetime.now(), ler_tarefas(), ler_lembretes()
+        visto = f"{agora:%d/%m %H:%M}", altura, self.clima, tarefas, todos
+        if visto == self.painel_visto:
+            return
+        self.painel_visto = visto
         c.delete("info")
 
         def escrever(x, y, texto, cor=TEXTO, tamanho=10, estilo="normal", lado="w"):
             c.create_text(x, y, text=texto, fill=cor, font=("Segoe UI", tamanho, estilo), anchor=lado, tags="info")
 
-        agora = datetime.datetime.now()
         escrever(largura / 2, 200, agora.strftime("%H:%M"), tamanho=30, estilo="bold", lado="center")
         escrever(largura / 2, 234, f"{DIAS[agora.weekday()]}, {agora:%d/%m/%Y}", APAGADO, lado="center")
 
@@ -1431,7 +1490,6 @@ class Janela:
             escrever(largura / 2, 300, "Buscando a previsão..." if self.clima is None else "Sem previsão agora",
                      APAGADO, lado="center")
 
-        tarefas = ler_tarefas()
         cabem = max(1, int((altura - 356 - 44) // 26))
         linhas = min(max(len(tarefas), 3), cabem)
         fim = 356 + 44 + 26 * linhas
@@ -1450,7 +1508,7 @@ class Janela:
         topo, cabem = fim + 12, int((altura - fim - 12 - 44) // 26)
         if cabem < 1:
             return
-        lembretes = sorted(ler_lembretes(), key=lambda item: item["quando"])[:min(cabem, 6)]
+        lembretes = sorted(todos, key=lambda item: item["quando"])[:min(cabem, 6)]
         caixa_redonda(c, 1, topo, largura - 2, topo + 44 + 26 * max(1, len(lembretes)), 14, fill=PAINEL, outline="",
                       tags="info")
         escrever(16, topo + 20, "LEMBRETES", AZUL, 9, "bold")
@@ -1476,13 +1534,11 @@ def manter_clima(janela):
 
 def trabalhar(janela):
     """Ouve e executa em segundo plano, para a janela não travar."""
-    global voz
     import pythoncom
     pythoncom.CoInitialize()
     status = lambda texto: janela.fila_tela.put((texto,))
     microfone = None
     try:
-        voz = criar_voz()
         reconhecedor = sr.Recognizer()
         try:
             microfone = sr.Microphone()
