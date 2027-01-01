@@ -35,3 +35,6 @@ som.json
 partidas.json*
 listas.json*
 copias/
+
+# Ultimos pedidos e respostas
+mensagens.txt
