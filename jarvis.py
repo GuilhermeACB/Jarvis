@@ -1051,7 +1051,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, conti
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
-         "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
+         "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)")
 
 
 def buscar_noticias(assunto=""):
@@ -1531,6 +1531,116 @@ def comando_de_pesquisa(comando):
     return True
 
 
+# ---------- Abrir programas ----------
+ABRIR = re.compile(r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|jarvis) )*"
+                   r"(abr(?:a|e|i|ir)|inici(?:a|ar|e)|execut(?:a|ar|e)|rod(?:a|ar|e)|jogar) (.+)")
+# Estes têm comando próprio no Jarvis
+TEM_COMANDO = (r"(?:(?:lista de |minhas )?tarefas|(?:meus )?lembretes|noticias|clima|tempo|previsao.*|historico.*|(?:meus? )?e ?mails?|gmail|"
+               r"spotify|youtube|google|whats ?app|zap|.*\b(?:play ?lists?|musicas?)\b.*|(?:.* )?no (?:youtube|google|spotify))")
+# Como a pessoa fala -> como está escrito no atalho
+APELIDOS = ((r"\bgta\b", "grand theft auto"), (r"\b(?:cs go|csgo|cs)\b", "counter strike"), (r"\bcs2\b", "counter strike 2"),
+            (r"\b(?:fifa|ea fc)\b", "ea sports fc"), (r"\b(?:v|cinco)\b", "5"), (r"\bdois\b", "2"), (r"\bjogo da epic\b", "epic games"),
+            # O microfone costuma entender errado
+            (r"\b(?:racing|rocket|rock|roket|roquete?|hocket|foguete) ?(?:league|lig|liga|ligue|legue)\b", "rocket league"))
+# Atalhos que não são o programa em si
+NAO_PROGRAMA = re.compile(r"\b(?:uninstall|desinstalar|website|documentation|manuals?|release notes|faqs?|ajuda do|support center|novidades|"
+                          r"o que ha de novo)\b")
+SECUNDARIO = {"studio", "engine", "error", "reporter", "report", "bug", "atualizador", "updater", "x86", "32"}
+programas_vistos = 0, []
+
+
+def nome_falado(texto):
+    texto = sem_enfeite(re.sub(r"[™®©]", " ", texto))
+    for padrao, certo in APELIDOS:
+        texto = re.sub(padrao, certo, texto)
+    return texto
+
+
+def programas(renovar=False):
+    """(nome, o que abrir) de tudo que está na área de trabalho e no menu Iniciar."""
+    global programas_vistos
+    quando, lista = programas_vistos
+    if lista and not renovar and time.time() - quando < 600:
+        return lista
+    import win32com.client
+    windows, lista = win32com.client.Dispatch("Shell.Application"), []
+    for pasta in (0x10, 0x19):  # a área de trabalho do usuário e a de todos
+        try:
+            caminho = windows.NameSpace(pasta).Self.Path
+            for arquivo in os.listdir(caminho):
+                nome, tipo = os.path.splitext(arquivo)
+                if tipo.lower() in (".lnk", ".url"):
+                    nome = re.sub(r"(?: - (?:copia|cópia|atalho|copy|shortcut)(?: \(\d+\))?)+$", "", nome, flags=re.I)
+                    lista.append((nome, os.path.join(caminho, arquivo)))
+        except (AttributeError, OSError, pywintypes.com_error):
+            continue
+    try:
+        for item in windows.NameSpace("shell:AppsFolder").Items():
+            if not re.search(r"^https?:|\.(?:txt|html?|chm|url|pdf)$", item.Path, re.I):
+                lista.append((item.Name, "shell:AppsFolder\\" + item.Path))
+    except (AttributeError, pywintypes.com_error):
+        pass
+    lista = [item for item in lista if not NAO_PROGRAMA.search(sem_enfeite(item[0]))]
+    programas_vistos = time.time(), lista
+    return lista
+
+
+def achar_programa(nome, lista):
+    """O programa com o nome mais parecido, ou None."""
+    pedido, melhor, nota = nome_falado(nome), None, (0,)
+    palavras = set(pedido.split())
+    if not palavras:
+        return None
+    for item in lista:
+        titulo = nome_falado(item[0])
+        partes = set(titulo.split())
+        if titulo == pedido or titulo.replace(" ", "") == pedido.replace(" ", ""):
+            esta = (3,)
+        elif palavras <= partes:  # "opera" serve para "Navegador Opera GX"; entre vários, o de nome mais curto
+            esta = (2, -len(partes & SECUNDARIO), -len(partes))
+        else:
+            parecido = difflib.SequenceMatcher(None, pedido, titulo).ratio()
+            esta = (1, parecido) if parecido >= 0.76 and len(pedido) > 3 else (0,)
+        if esta > nota:
+            melhor, nota = item, esta
+    return melhor
+
+
+def comando_de_abrir(comando):
+    """"Abre o Rocket League". Só abre o que tem atalho no computador. Devolve False se não for com ele."""
+    achado = ABRIR.match(comando)
+    if not achado:
+        return False
+    nome = re.sub(r"(?:[, ]+(?:pra mim|para mim|por favor|agora|aí|no (?:computador|pc)|jarvis))+$", "", achado[2]).strip(" .,!?")
+    nome = re.sub(r"^(?:(?:o|a|os|as|um|uma|meu|minha|aplicativo|app|programa|jogo|do|da|de) )+", "", nome)
+    if re.fullmatch(TEM_COMANDO, sem_enfeite(nome)):
+        return False
+    try:
+        for renovar in (False, True):  # não achou: pode ter sido instalado agora há pouco
+            lista = programas(renovar)
+            inteiro = achar_programa(nome, lista)
+            abrir = [inteiro] if inteiro else [achar_programa(re.sub(r"^(?:abr\w+ )?(?:(?:o|a|meu|minha) )?", "", parte), lista)
+                                               for parte in nome.split(" e ")]
+            if all(abrir):
+                break
+    except Exception as erro:
+        print(f"Erro ao procurar programas: {erro}")
+        return False
+    if not all(abrir):
+        if not achado[1].startswith("abr") or re.search(r"\b(?:navegador|youtube|google|whats ?app|zap|spotify)\b", nome):
+            return False
+        falar(f"Não encontrei {nome} neste computador.")
+        return True
+    falar("Abrindo " + " e ".join(re.sub(r"[™®©]", "", item[0]).strip() for item in abrir))
+    for titulo, caminho in abrir:
+        try:
+            os.startfile(caminho)
+        except OSError as erro:
+            print(f"Erro ao abrir {titulo}: {erro}")
+            falar(f"Não consegui abrir {titulo}.")
+    return True
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -1546,7 +1656,8 @@ def executar(comando):
     lembrar = None if respondendo else re.match(LEMBRAR, comando)
     cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
 
-    if not respondendo and (comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)):
+    if not respondendo and (comando_de_voz(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+                             or comando_de_abrir(comando)):
         pass
     elif lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
         criar_lembrete(lembrar)
