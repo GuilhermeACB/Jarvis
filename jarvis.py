@@ -509,7 +509,7 @@ def preparar_escuta(reconhecedor, microfone, gravar):
 class Palpite:
     """Um pedaço de fala sendo reconhecido pelo Google em segundo plano."""
     def __init__(self, reconhecedor, microfone, pedacos):
-        self.texto, self.sem_rede = "", False
+        self.texto, self.versoes, self.sem_rede = "", [], False
         som = sr.AudioData(b"".join(pedacos), microfone.SAMPLE_RATE, microfone.SAMPLE_WIDTH)
         self.tarefa = threading.Thread(target=self.reconhecer, args=(reconhecedor, som), daemon=True)
         self.tarefa.start()
@@ -524,6 +524,7 @@ class Palpite:
             return
         # O Google manda várias versões; se alguma delas ouviu o nome do Jarvis, é essa que vale
         versoes = [item.get("transcript", "") for item in achado.get("alternative", [])] if achado else []
+        self.versoes = [item for item in versoes if item]
         self.texto = next((item for item in versoes if re.search(NOME, item.lower())), None) or next(
             (item for item in versoes[:3] if achar_nome(item)), versoes[0] if versoes else "")
 
@@ -543,6 +544,9 @@ def ditar(texto):
     """Mostra na janela o que está sendo falado agora."""
     if pesquisador:
         pesquisador.janela.fila_tela.put({"ditado": texto})
+
+
+ouvidas = {"frase": "", "outras": []}  # a última frase falada e as outras versões dela
 
 
 def achar_nome(texto, so_com_pedido=False):
@@ -637,6 +641,13 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
         print(f"Você: {texto}")
         return texto.lower()
     certo = arrumar(texto if resto is None else resto)
+    outras = []
+    for versao in final.versoes:  # o que mais o microfone pode ter ouvido: a IA escolhe a que faz sentido
+        depois = depois_do_nome(versao, bool(atento))
+        outra = arrumar(versao if depois is None else depois).lower().rstrip("?")
+        if outra and outra != certo.lower().rstrip("?") and outra not in outras:
+            outras.append(outra)
+    ouvidas["frase"], ouvidas["outras"] = certo.lower().rstrip("?").strip(), outras[:4]
     print(f"Você: {certo or 'Jarvis'}")
     return (("jarvis " if resto is not None and atento is not True else "") + certo.lower().rstrip("?")).strip()
 
@@ -686,9 +697,16 @@ INTERROGATIVA = (r"(?:quem|qual|quais|quant[oa]s?|quando|onde|aonde|como|por ?qu
 AO_PE_DA_LETRA = r"(?:(?:a )?nota|anot\w+|adicion\w+|toca\w*|coloca\w*|põe|bota|(?:me )?lembr\w+|conclu\w+|risc\w+)\b"
 
 
+# O que o microfone já escreveu errado no histórico. Só entra o que não existe como fala normal
+OUVIDO_ERRADO = ((r"\b(?:(?:racing|rock) league|(?:rock[ei]t?|roquete?) (?:league|ligue?|lig|leag))\b", "Rocket League"), (r"\b(?:felipe|filipe|flipe?|flippe?) (?:reset|resete|recete)\b", "flip reset"),
+                 (r"\b(?:stim|estim|istim)\b", "Steam"), (r"\bspot ?fi(?:y|ne)?\b", "Spotify"))
+
+
 def arrumar(texto):
     """Tira hesitações, repetições e palavras ditas sem querer, sem mexer no sentido."""
     certo = " ".join(texto.split()).strip(" ,.?")
+    for errado, novo in OUVIDO_ERRADO:
+        certo = re.sub(errado, novo, certo, flags=re.I)
     if not re.match(AO_PE_DA_LETRA, certo, re.I):
         troca = lambda padrao, novo: re.sub(padrao, novo, certo, flags=re.I).strip()
         certo = troca(r"\b(?:ã+h*n*|a+hn|hã+n?|hu+m+|hm+|é{2,}|u+h+|e+h+)\b[, ]*", "")
@@ -2651,6 +2669,7 @@ class Pesquisador:
         pessoal = bool(lembradas or diagnostico)
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
+                                          "outras": ouvidas["outras"] if self.falado and ouvidas["frase"] and ouvidas["frase"] in pergunta.lower() else [],
                                           "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": lembradas,
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:

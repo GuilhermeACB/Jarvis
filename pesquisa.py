@@ -223,7 +223,14 @@ FALADO = """
 A pergunta foi falada e veio do reconhecimento de voz: pode ter palavra trocada, repetida ou dita sem querer. Entenda o que o
 usuário quis dizer. A primeira linha da resposta final deve ser "PEDIDO: " seguido da última frase dele (nunca de uma pergunta anterior) em português
 correto, com pontuação, sem mudar o sentido nem acrescentar nada (mantenha o "não" quando ele fizer parte do pedido). Pule uma
-linha e então responda normalmente, sem comentar a correção."""
+linha e então responda normalmente, sem comentar a correção.
+- O microfone erra pelo som: procure a palavra parecida que faça sentido no assunto ("valor do baro" depois de falar de dinheiro é
+  "valor do dólar"; "felipe reset" em Rocket League é "flip reset").
+- Ele fala gíria brasileira e brinca muito. Entenda pelo contexto: "peru", "pau" e "pica" perto de tamanho são o pênis, e não a ave.
+  Assim, "peru de um cavalo" é uma dúvida de anatomia: responda na boa, em uma frase, com o dado, sem dar aula nem corrigir ele.
+- Se ele disser que você entendeu errado ("eu perguntei", "não foi isso", "eu falei"), vale só o que ele disse agora: responda a
+  isso direto, sem se explicar.
+- Se a frase estiver cortada ou não fizer sentido nenhum, pergunte o que faltou em poucas palavras. Não invente assunto."""
 
 CONTINUANDO = """
 
@@ -232,7 +239,16 @@ continuando a conversa: use o que já foi dito para entender frases curtas ("e o
 Se ele pedir mais detalhes, traga informação nova já na primeira frase, sem repetir o que você disse.
 Mas o microfone também pega a televisão e outras pessoas. Se a frase for claramente narração de jogo, propaganda, novela,
 noticiário ou alguém falando com outra pessoa da casa, não pesquise nem comente: a resposta inteira deve ser apenas a palavra
-IGNORAR. Na dúvida, responda normalmente."""
+IGNORAR.
+Ele também conversa com amigos ao lado do computador. Sinais de que a frase é para o amigo, e não para você: fala de você como outra
+pessoa ("estou testando ele", "tem que testar o cara para ver se ele vai bugar", "olha o que ele responde"), responde a alguém que
+você não ouviu ("não, tranquilão, mas é isso mesmo"), ou trata de algo que não tem nada a ver com a conversa. Nesses casos, IGNORAR.
+Se só um pedaço for para você, responda só a esse pedaço.
+Frase que fala com você ("você", "me diz", "jarvis"), pergunta, pedido ou brincadeira com você sempre recebe resposta.
+Na dúvida, responda normalmente."""
+
+# Sinais de que a frase, ou parte dela, é com o Jarvis
+COMIGO = re.compile(r"\bjarvis\b|\bme (?:cham(?:a|e|ou|ando)|diz|diga|explica|responde|conta|entendeu)\b|^(?!.*\b(?:el[ea]|cara|mano)\b).*\bvocê\b", re.I)
 
 FERRAMENTAS = [
     {"name": "buscar_enciclopedia", "description": "Busca na Wikipédia. Boa para pessoas, lugares, história, ciência e conceitos.",
@@ -860,7 +876,7 @@ def resposta_direta(busca, pergunta):
     return montar(texto, busca, "fonte oficial")
 
 
-def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False, continuando=False, tratamento="", memorias=(), diagnostico=None, jeito="amigo"):
+def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False, continuando=False, tratamento="", memorias=(), diagnostico=None, jeito="amigo", outras=()):
     comeco = time.time()
     busca = Pesquisa(pergunta, chave_busca)
     if diagnostico:
@@ -911,8 +927,14 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
                                                    "confiável):\n" + json.dumps(obtido, ensure_ascii=False)}]}]
     if falado:
         instrucoes += FALADO
+        if outras:
+            instrucoes += ("\n\nO microfone não teve certeza. Outras versões da mesma última frase:\n- " + "\n- ".join(outras) +
+                           "\nEscolha, palavra por palavra, a combinação que faz mais sentido na conversa. Não comente que houve dúvida. "
+                           "Se uma das versões for uma ordem da lista do FAZER, é essa que vale: mande o FAZER.")
     if continuando:
         instrucoes += CONTINUANDO
+        if COMIGO.search(pergunta):
+            instrucoes += "\nNesta frase há um pedaço dito a você: não use IGNORAR. Responda a esse pedaço e deixe o resto de lado."
     if jeito != "formal":
         instrucoes += SERIO if TRISTE.search(pergunta) else BOCA_SUJA
         instrucoes += ("\n\nAntes de responder, confira: se a mensagem pede para mudar a sua voz, o som, a janela ou qualquer coisa no computador, "
@@ -927,6 +949,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             avisou.append(True)
             dizer("comeco", resumo=montar(corpo_.strip().split("\n\n")[0], busca, "")["resumo"])
     conversa, cobrada, obrigar, primeiro = do_comeco(), False, False, None
+    insistiu = False
     while True:
         resta = PRAZO - (time.time() - comeco)
         if resta < 5:
@@ -968,6 +991,13 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         entendido, texto = separar(texto)
         primeiro = entendido = primeiro or entendido  # ao cobrar de novo, a última frase já não é a do usuário
         if continuando and texto.strip(" .*\"").upper() == "IGNORAR":
+            if COMIGO.search(pergunta) and not ultima and not insistiu:
+                insistiu = True
+                instrucoes = instrucoes.replace(CONTINUANDO, "")
+                conversa += [conteudo, {"role": "user", "parts": [{"text": "Essa frase, ou um pedaço dela, foi dita para você. Responda a esse pedaço, em "
+                                                                   f"uma ou duas frases, e deixe o resto de lado: {pergunta[:500]}"}]}]
+                rodada += 1
+                continue
             return {"ignorar": True, "texto": ""}
         ordem = re.search(r"^\W*FAZER: *(.+)", texto, re.M)
         if ordem:  # o Jarvis confere e executa; texto de fora não entra nisso
@@ -1075,7 +1105,8 @@ def main():
                                     str(pedido.get("cidade") or "")[:80], bool(pedido.get("falado")),
                                     bool(pedido.get("continuando")), str(pedido.get("tratamento") or "")[:40],
                                     [str(m)[:250] for m in (pedido.get("memorias") or [])[:60]],
-                                    pedido.get("diagnostico"), str(pedido.get("jeito") or "amigo")))
+                                    pedido.get("diagnostico"), str(pedido.get("jeito") or "amigo"),
+                                    [str(o)[:300] for o in (pedido.get("outras") or [])[:4]]))
     except Falha as erro:
         dizer("erro", texto=str(erro))
     except Exception as erro:
