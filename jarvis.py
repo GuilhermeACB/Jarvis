@@ -107,43 +107,43 @@ def com_tratamento(frase):
 # ---------- Jeito de amigo ----------
 # As falas do código são neutras; aqui elas ganham o jeito de falar. "{t}" é como o usuário quer ser chamado.
 AMIGO = {
-    "Bom dia. Estou à sua disposição.": ("Bom dia, {t}! Bora?", "Fala, {t}! Bom dia, parceiro.", "E aí, {t}, dormiu bem?"),
+    "Bom dia. Estou à sua disposição.": ("Bom dia, {t}! Bora?", "Fala, {t}! Bom dia.", "E aí, {t}, dormiu bem?"),
     "Boa tarde. Estou à sua disposição.": ("Fala, {t}! Qual é a boa?", "E aí, {t}, tranquilo? Cheguei.", "Opa, {t}! Tô na área."),
     "Boa noite. Estou à sua disposição.": ("Fala, {t}! Qual é a boa?", "E aí, {t}, tranquilo? Cheguei.", "Opa, {t}! Tô na área."),
-    "Sim, senhor?": ("Fala, {t}!", "Diz aí, parceiro.", "Qual foi, {t}?", "Manda.", "Tô aqui, fala tu."),
-    "Às ordens, senhor.": ("É nóis, parceiro!", "Que nada, {t}.", "Tamo junto, porra!", "Tá me devendo uma, hein."),
-    "Certo.": ("Fechou.", "Tá na mão, parceiro.", "Beleza.", "Feito."),
-    "Anotado, senhor.": ("Anotado, {t}!", "Tá na lista, parceiro.", "Anotei aqui."),
-    "Ainda não sei fazer isso.": ("Aí tu me fode, essa eu ainda não aprendi.", "Essa eu não sei fazer ainda, {t}.", "Foi mal, parceiro, isso aí eu não sei."),
-    "Até logo, senhor.": ("Falou, {t}!", "Valeu, parceiro, vou nessa.", "Fui! Até mais."),
-    "Qual música, senhor?": ("Qual música, {t}?", "Bora! Qual som?", "Qual vai ser, parceiro?"),
+    "Sim, senhor?": ("Fala, {t}!", "Diz aí, {t}.", "Qual foi, {t}?", "Manda.", "Tô aqui, fala tu."),
+    "Às ordens, senhor.": ("É nóis, {t}!", "Que nada, {t}.", "Tamo junto, porra!", "Tá me devendo uma, hein."),
+    "Certo.": ("Fechou.", "Tá na mão, {t}.", "Beleza.", "Feito."),
+    "Anotado, senhor.": ("Anotado, {t}!", "Tá na lista, {t}.", "Anotei aqui."),
+    "Ainda não sei fazer isso.": ("Aí tu me fode, essa eu ainda não aprendi.", "Essa eu não sei fazer ainda, {t}.", "Foi mal, {t}, isso aí eu não sei."),
+    "Até logo, senhor.": ("Falou, {t}!", "Valeu, {t}, vou nessa.", "Fui! Até mais."),
+    "Qual música, senhor?": ("Qual música, {t}?", "Bora! Qual som?", "Qual vai ser, {t}?"),
     "Qual playlist, senhor?": ("Qual playlist, {t}?", "Bora! Qual playlist?"),
-    "Estes são alguns comandos, senhor.": ("Saca só o que eu sei fazer.", "Olha aí o que dá pra pedir, parceiro."),
+    "Estes são alguns comandos, senhor.": ("Saca só o que eu sei fazer.", "Olha aí o que dá pra pedir, {t}."),
     "Para que horas?": ("Pra que horas, {t}?", "Beleza, que horas?"),
-    "Alarme desligado.": ("Desliguei. Bora levantar, parceiro!", "Pronto, desliguei. Levanta, preguiçoso!"),
+    "Alarme desligado.": ("Desliguei. Bora levantar, {t}!", "Pronto, desliguei. Levanta, preguiçoso!"),
     "Volume ajustado.": ("Mexi no volume.", "Volume ajustado, {t}."),
-    "Nenhum e-mail novo.": ("Nada de e-mail novo, {t}.", "Caixa limpa, parceiro."),
-    "Sua lista está vazia.": ("Lista vazia. Vida boa do caralho, hein?", "Nada na lista, parceiro."),
-    "Você não tem lembretes.": ("Nada marcado, {t}.", "Não tem nenhum lembrete, parceiro."),
+    "Nenhum e-mail novo.": ("Nada de e-mail novo, {t}.", "Caixa limpa, {t}."),
+    "Sua lista está vazia.": ("Lista vazia. Vida boa do caralho, hein?", "Nada na lista, {t}."),
+    "Você não tem lembretes.": ("Nada marcado, {t}.", "Não tem nenhum lembrete, {t}."),
     "Não encontrei essa tarefa.": ("Não achei essa tarefa, {t}.",),
     "Pesquisa interrompida.": ("Beleza, parei.", "Parei a pesquisa, {t}."),
     "Nenhuma pesquisa em andamento.": ("Não tô pesquisando nada agora.",),
     "Assunto encerrado. Podemos começar de novo.": ("Fechou, bora pra outra.", "Beleza, esquece isso. Manda a próxima."),
-    "Conversa encerrada. Quando precisar, é só me chamar.": ("Fechou, parceiro. Qualquer coisa, chama.", "Valeu, {t}! Tô por aqui."),
+    "Conversa encerrada. Quando precisar, é só me chamar.": ("Fechou, {t}. Qualquer coisa, chama.", "Valeu, {t}! Tô por aqui."),
     "Voz definida. Estou à sua disposição.": ("Voz nova! Curtiu, {t}?",),
     "Ficarei em silêncio, apenas por escrito.": ("Beleza, fico quieto. Só escrevo.",),
     "Voz ativada. É bom poder falar novamente.": ("Voltei a falar, porra! Tava com saudade.",),
     "Assim está melhor?": ("E aí, ficou melhor assim?",),
-    "Não encontrei essa música.": ("Não achei essa música, parceiro.", "Que música é essa, {t}? Não achei."),
-    "Não encontrei essa playlist.": ("Não achei essa playlist, parceiro.",),
+    "Não encontrei essa música.": ("Não achei essa música, {t}.", "Que música é essa, {t}? Não achei."),
+    "Não encontrei essa playlist.": ("Não achei essa playlist, {t}.",),
     "Não encontrei essa playlist na sua conta.": ("Não achei essa playlist na tua conta, {t}.",),
-    "Não encontrei esse e-mail.": ("Não achei esse e-mail, parceiro.",),
+    "Não encontrei esse e-mail.": ("Não achei esse e-mail, {t}.",),
     "Não encontrei essa cidade.": ("Não achei essa cidade, {t}.",),
-    "A música já está tocando.": ("Ué, já tá tocando, parceiro!", "Já tá tocando, tá surdo?"),
+    "A música já está tocando.": ("Ué, já tá tocando, {t}!", "Já tá tocando, tá surdo?"),
     "A música já está pausada.": ("Já tá pausada, {t}.",),
     "Não há música tocando no Spotify.": ("Não tem nada tocando no Spotify.",),
     "Não vi nenhuma música tocando no Spotify.": ("Não vi nada tocando no Spotify, {t}.",),
-    "Abra o Spotify neste computador e peça de novo.": ("Abre o Spotify aí no PC e pede de novo, parceiro.",),
+    "Abra o Spotify neste computador e peça de novo.": ("Abre o Spotify aí no PC e pede de novo, {t}.",),
     "Não consegui tocar no Spotify.": ("O Spotify tá de sacanagem, não tocou.", "Foi mal, o Spotify não quis tocar essa merda."),
     "Olhando a sua tela.": ("Deixa eu ver tua tela.", "Peraí, {t}, tô olhando a tua tela."),
     "Posso olhar a sua tela?": ("Posso dar uma olhada na tua tela?",),
@@ -153,30 +153,30 @@ AMIGO = {
     "Certo, deixei como estava.": ("Beleza, deixei como tava.",),
     "Não tenho isso guardado.": ("Isso eu não tenho guardado, {t}.",),
     "Não tenho nada guardado sobre você.": ("Não tenho nada guardado sobre você ainda.",),
-    "Não entendi o que guardar. Diga em uma frase curta.": ("Não entendi, parceiro. Fala numa frase curta.",),
+    "Não entendi o que guardar. Diga em uma frase curta.": ("Não entendi, {t}. Fala numa frase curta.",),
     "Isso eu prefiro não guardar. Senhas, documentos e dados de banco não devem ficar comigo.":
         ("Isso aí é melhor eu não guardar, {t}. Senha, documento e dado de banco, deixa fora daqui.",),
     "O microfone está desligado.": ("O microfone tá desligado, {t}.",),
     "Ainda não disse nada para repetir.": ("Ainda não falei nada pra repetir.",),
     "Bloqueando a tela.": ("Tela bloqueada, {t}.", "Bloqueando a tela."),
     "Desligando. Até logo.": ("Desligando. Falou, {t}!",),
-    "Reiniciando. Até já.": ("Reiniciando. Já volto, parceiro!",),
+    "Reiniciando. Até já.": ("Reiniciando. Já volto, {t}!",),
     "Suspendendo. Até logo.": ("Botando o PC pra dormir. Vai descansar também, {t}!",),
 }
 # Falas com nome, hora ou número no meio: só muda o começo ou o fim, nunca o dado
 AMIGO_COMECO = tuple((re.compile(padrao), jeitos) for padrao, jeitos in (
-    (r"^Certo[.,] (?=\S)", ("Fechou, parceiro! ", "Tá na mão! ", "Beleza! ")),
-    (r"^Pronto[.,] (?=\S)", ("Feito, parceiro! ", "Tá na mão! ", "Prontinho! ")),
-    (r"^Abrindo (?=\S)", ("Bora! Abrindo ", "É pra já, parceiro! Abrindo ", "Abrindo ")),
+    (r"^Certo[.,] (?=\S)", ("Fechou, {t}! ", "Tá na mão! ", "Beleza! ")),
+    (r"^Pronto[.,] (?=\S)", ("Feito, {t}! ", "Tá na mão! ", "Prontinho! ")),
+    (r"^Abrindo (?=\S)", ("Bora! Abrindo ", "É pra já, {t}! Abrindo ", "Abrindo ")),
     (r"^Fechando (?=\S)", ("Fechando ", "Beleza, fechando ")),
-    (r"^Ligando o modo (?=\S)", ("Bora! Modo ", "Aí sim, parceiro! Modo ")),
-    (r"^Tocando (?=\S)", ("Solta o som! Tocando ", "Essa é foda! Tocando ", "Boa escolha, parceiro! Tocando ")),
-    (r"^Não encontrei (?=\S)", ("Não achei ", "Foi mal, parceiro, não achei ")),
-    (r"^Não consegui (?=\S)", ("Foi mal, não consegui ", "Ih, parceiro, não consegui ")),
-    (r"^Falta configurar (?=\S)", ("Ó, parceiro, falta configurar ",)),
+    (r"^Ligando o modo (?=\S)", ("Bora! Modo ", "Aí sim, {t}! Modo ")),
+    (r"^Tocando (?=\S)", ("Solta o som! Tocando ", "Essa é foda! Tocando ", "Boa escolha, {t}! Tocando ")),
+    (r"^Não encontrei (?=\S)", ("Não achei ", "Foi mal, {t}, não achei ")),
+    (r"^Não consegui (?=\S)", ("Foi mal, não consegui ", "Ih, {t}, não consegui ")),
+    (r"^Falta configurar (?=\S)", ("Ó, {t}, falta configurar ",)),
     (r"^Vou lembrar: ", ("Fechou, vou lembrar: ", "Guardei aqui: ")),
     (r"^Salvei nas suas curtidas: ", ("Essa é foda pra caralho! Salvei nas suas curtidas: ", "Boa! Salvei nas suas curtidas: ")),
-    (r"^Concluída: ", ("Aí sim, parceiro! Concluída: ", "Boa, menos uma! Concluída: ")),
+    (r"^Concluída: ", ("Aí sim, {t}! Concluída: ", "Boa, menos uma! Concluída: ")),
     (r"^Como quiser, ", ("Fechou, ", "Beleza, ")),
     (r"^Você tem (?=\S)", ("Ó, você tem ", "Você tem ")),
     (r"^Posso (?=\S)", ("Posso ", "Ó, posso "))))
@@ -196,7 +196,7 @@ def no_jeito(texto):
         return texto
     for padrao, jeitos in AMIGO_COMECO:
         if padrao.match(texto):
-            comeco, resto = random.choice(jeitos), texto[padrao.match(texto).end():]
+            comeco, resto = random.choice(jeitos).replace("{t}", tratamento), texto[padrao.match(texto).end():]
             return comeco + (resto[:1].upper() + resto[1:] if comeco.rstrip().endswith(("!", ".")) else resto)
     return texto
 
@@ -1375,7 +1375,7 @@ GOSTO = {
     "eletrônica": ("One More Time | Daft Punk", "Hear Me Now | Alok", "Levels | Avicii")}
 GENERO = {"rock": r"rock(?:zinho|zão)?|roquinho", "rap": r"rap(?:zinho)?|hip ?hop|trap", "samba": r"samba|sambinha|pagode|pagodinho", "mpb": r"mpb|brasileira|nacional", "sertanejo": r"sertanej[oa]|modão|modinha",
           "funk": r"funk(?:zinho|zão)?", "eletrônica": r"eletr[oô]nic[oa]"}
-ABERTURAS = ("Essa é das minhas: ", "Escuta essa aqui, parceiro: ", "Essa eu não enjoo nunca: ", "Confia no pai: ", "Essa é foda: ")
+ABERTURAS = ("Essa é das minhas: ", "Escuta essa aqui, {t}: ", "Essa eu não enjoo nunca: ", "Confia no pai: ", "Essa é foda: ")
 _GOSTA = r"(?:(?:você|vc|tu) (?:mais )?(?:gost\w+|curt\w+|escolh\w+|quiser|quer|prefer\w+|ach\w+ (?:boa|maneira|foda|legal|melhor))|(?:seu|teu) gosto|(?:sua|tua) (?:preferida|favorita|escolha|cabeça))"
 MUSICA_DO_GOSTO = re.compile(r"(?=.*\b(?:músicas?|musicas?|som|faixa|playlist|uma?|algo|alguma coisa|qualquer|aquela|a|o)\b)(?:.*\b(?:toc\w+|toqu\w+|coloc\w+|coloqu\w+|bot[ae]\w*|põe|manda|solta|quero (?:ouvir|escutar))\b.*\b" + _GOSTA + r"\b.*"
                              r"|.*\b(?:escolh[ae]\w*|decid[ae]\w*) (?:você |tu )?(?:uma|a|alguma|qualquer) (?:música|musica|som)\b.*"
@@ -1401,7 +1401,7 @@ def musica_do_gosto(comando, respondendo=False):
         falar(f"Essa é das minhas: {musica}, de {artista}")
         tocar_musica(f"{musica} {artista}")
     else:
-        tocar_do_gosto(lista, random.choice(ABERTURAS) if jeito_de_amigo() else "Minha sugestão: ")
+        tocar_do_gosto(lista, random.choice(ABERTURAS).replace("{t}", tratamento) if jeito_de_amigo() else "Minha sugestão: ")
     return True
 
 
@@ -4374,11 +4374,11 @@ def comando_de_placar(comando):
     if not jeito_de_amigo():
         falar(f"Anotado. {quantas(vitorias, 'vitória', 'vitórias')} e {quantas(derrotas, 'derrota', 'derrotas')} hoje.".replace(". uma", ". Uma").replace(". nenhuma", ". Nenhuma"))
     elif venceu:
-        falar(random.choice(("Aí sim, mestre do volante! ", "Boa, parceiro! ", "Tá jogando muito! ", "É disso que eu tô falando! ") if seguidas < 3 else
+        falar(random.choice(("Aí sim, mestre do volante! ", f"Boa, {tratamento}! ", "Tá jogando muito! ", "É disso que eu tô falando! ") if seguidas < 3 else
                             (f"{seguidas} seguidas! Ninguém segura! ", f"Caralho, {seguidas} seguidas! Tá voando! ")).replace("mestre do volante", tratamento) + placar)
     else:
-        falar(random.choice(("Faz parte, parceiro. ", "Acontece, a próxima é nossa. ", "Putz, essa doeu. ", "Relaxa, bora buscar. ") if seguidas < 3 else
-                            (f"{seguidas} derrotas seguidas, parceiro. Bebe uma água e respira antes da próxima. ", f"{seguidas} seguidas é foda. Dá uma pausa de cinco minutos. ")) + placar)
+        falar(random.choice((f"Faz parte, {tratamento}. ", "Acontece, a próxima é nossa. ", "Putz, essa doeu. ", "Relaxa, bora buscar. ") if seguidas < 3 else
+                            (f"{seguidas} derrotas seguidas, {tratamento}. Bebe uma água e respira antes da próxima. ", f"{seguidas} seguidas é foda. Dá uma pausa de cinco minutos. ")) + placar)
     return True
 
 
