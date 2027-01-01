@@ -2742,7 +2742,8 @@ class Pesquisador:
         if guardada:
             self.entregar({**guardada, "cache": True})
             return
-        contexto = [{"pergunta": item.get("entendido") or item["pergunta"], "resposta": item["texto"]} for item in self.sessao
+        contexto = [{"pergunta": item.get("entendido") or item["pergunta"],
+                     "resposta": item["texto"] + (f"\n(Segredo que você escolheu e não contou: {item['segredo']})" if item.get("segredo") else "")} for item in self.sessao
                     if time.time() - item["quando"] < 1800][-10:]
         with self.trava:
             self.numero += 1
@@ -2915,7 +2916,7 @@ class Pesquisador:
                     entregue = True
                     item = {"quando": time.time(), "pergunta": pergunta, "pessoal": pessoal, "segundos": round(time.time() - comeco),
                             **{campo: recado.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis",
-                                                                      "pesquisou")}}
+                                                                      "pesquisou", "segredo")}}
                     entendido = recado.get("entendido")
                     if entendido:
                         self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), entendido)})
@@ -5315,7 +5316,7 @@ def separar_pedidos(comando):
 
 
 NO_FIM = re.compile(r"(?<! ess[ae])(?<! est[ae])(?<! dess[ae])(?<! ness[ae])(?<! um)(?<! uma)(?<! que)(?<! d[aeo])(?<! [aeoé])(?:,? " + XINGO + r")+$")
-NO_COMECO = re.compile(r"^(?:" + XINGO + r",? )+(?=\w+ )")
+NO_COMECO = re.compile(r"^(?:" + XINGO + r",? (?!(?:ou|a|de|do|da|que|é|mais|com|no|na)\b))+(?=\w+)")
 sem_xingo = "", ""  # (como foi executado, como foi dito): a conversa com a IA recebe a frase inteira
 
 

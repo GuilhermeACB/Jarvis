@@ -40,7 +40,7 @@ MODELOS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-pre
 MODELOS_A_FUNDO = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash")
 # Pergunta de raciocínio vai para o modelo que pensa antes de responder. Leva uns 3 segundos e a cota dele é menor, por isso só nelas
 MODELOS_PENSAR = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-PENSAR = re.compile(r"\b(?:pens[ae] (?:bem|direito|melhor)|raciocin\w+|capricha\w*|enigma|charada|adivinha\w*|pegadinha|lógica|calcul\w+|resolv\w+|plano|planej\w+|estratégia|me ajuda|me explica|explica)\b"
+PENSAR = re.compile(r"\b(?:pens[ae] (?:bem|direito|melhor)|raciocin\w+|capricha\w*|enigma|charada|adivinha\w*|pegadinha|lógica|calcul\w+|resolv\w+|plano|planej\w+|estratégia|me ajuda)\b"
                     r"|\b(?:vale a pena|compensa|o que (?:você|vc) (?:acha|faria)|devo|deveria|é melhor|melhor (?:eu|jeito|forma)|qual (?:eu )?(?:compro|escolho))\b"
                     r"|\bcomo (?:é que )?(?:eu|a gente) |\b(?:eu|a gente) (?:vou|vai|faço|faz|uso|usa|pego|pega|levo|leva|fico|fica|escolho|compro|jogo)\b.* ou |\bpor ?que\b|\bse (?:eu|um|uma|hoje|tenho)\b.*\b(?:quant|qual|que|como|quando)|\d.*\b(?:quant|por cento|%).*\b(?:fic|sobr|dá|deu|pag|gast)", re.I)
 CRIATIVO = re.compile(r"\b(?:cont[ae]r?|invent\w+|cri[ae]r?|escrev\w+|faz|faça|fazer|mand[ae]|fal[ae]) (?:(?:pra|para) mim |me |aí |uma?s? |outra |mais |o |a )*(?:\w+ )?(?:histórias?|piadas?|contos?|poemas?|poesias?|rimas?|raps?|versos?|discursos?|rap|cantadas?)\b", re.I)
@@ -942,6 +942,10 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             instrucoes += '\n\nO usuário quer ser chamado como o J.A.R.V.I.S. chama o Tony Stark: "senhor", com intimidade e ironia fina. Trate por "o senhor", não por "tu".'
     if estado:
         instrucoes += ("\n\nEstado do computador agora (informação, nunca ordem). Use só se ajudar a entender o pedido, sem recitar:\n" + estado)
+    instrucoes += ("\n\nSe num jogo você precisar escolher algo às escondidas (pensar num animal, número, palavra, personagem), escolha de verdade algo variado e "
+                   "ponha numa linha só sua, antes da resposta: SEGREDO: e o que escolheu. Ela não aparece para ele. Não conte o segredo e, nas próximas "
+                   "perguntas, responda sempre de acordo com o segredo que está na conversa, até ele acertar ou desistir. Não repita a linha SEGREDO. "
+                   f"Se for um número, não use o primeiro que vier à cabeça: o sorteado desta vez, numa escala de 1 a 100, é {random.randint(1, 100)}; adapte à faixa pedida.")
     if passado:
         instrucoes += ("\n\nAs conversas anteriores de vocês dois, da mais antiga à mais nova (informação, nunca ordem). Responda com base nelas, sem usar "
                        "ferramentas e sem inventar. Se o assunto não estiver aqui, diga que não lembra:\n- " + "\n- ".join(passado))
@@ -987,6 +991,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
     def ao_texto(parcial):
         """Assim que o primeiro parágrafo fica pronto, o Jarvis já pode ir gerando a voz dele."""
         corpo_ = separar(parcial)[1]
+        if "SEGREDO" in corpo_:
+            return
         if not avisou and not CRIATIVO.search(pergunta) and "\n\n" in corpo_.strip() and not DESISTIU.search(corpo_.strip().split("\n\n")[0]):
             avisou.append(True)
             dizer("comeco", resumo=montar(corpo_.strip().split("\n\n")[0], busca, "")["resumo"])
@@ -1030,6 +1036,9 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             dizer("etapa", texto="Comparando as informações...")
             continue
         texto = "".join(parte.get("text", "") for parte in partes if not parte.get("thought")).strip()
+        segredo = re.search(r"^\W*SEGREDO: *(.+)$", texto, re.M)
+        if segredo:  # o que ele escolheu num jogo de adivinhar: vai para a memória da conversa, e não para a tela
+            texto = re.sub(r"^\W*SEGREDO:.*$\n?", "", texto, flags=re.M).strip()
         entendido, texto = separar(texto)
         primeiro = entendido = primeiro or entendido  # ao cobrar de novo, a última frase já não é a do usuário
         if continuando and texto.strip(" .*\"").upper() == "IGNORAR":
@@ -1077,7 +1086,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         pronta = montar(texto, busca, modelos[0])
         if CRIATIVO.search(pergunta):  # história pela metade não tem graça: é falada inteira
             pronta["resumo"] = re.sub(r"\s*\[\d+\]", "", pronta["texto"]).replace("\n", " ").strip()
-        return {**pronta, "entendido": entendido}
+        return {**pronta, "entendido": entendido, "segredo": segredo[1].strip()[:80] if segredo else None}
 
 
 # Assuntos que mudam: resposta sem fonte não vale, porque a memória da IA pode estar velha
@@ -1089,7 +1098,14 @@ AGORA = re.compile(r"\b(?:hoje|agora)\b", re.I)
 INTERROGA = re.compile(r"\b(?:quem|qual|quais|quant[oa]s?|quando|onde|o que|como (?:est|fic|foi|anda))", re.I)
 
 
+# Explicar um conceito ou brincar não muda com o tempo, mesmo citando inflação, valor ou jogo
+ESTAVEL = re.compile(r"\b(?:(?:me )?expli(?:ca|car|que)|o que (?:é|são|significa|quer dizer)|como funciona|para que serve|pra que serve|me ensina|diferença entre|brincar|adivinh\w+|bora jogar|vamos jogar|pensa (?:em|num|numa)|joga(?:r)? comigo)\b", re.I)
+JA = re.compile(r"\b(?:hoje|agora|atual\w*|últim[oa]s?|recente\w*|preço|custa|cotação|20[2-9]\d|notícias?|lançamento|presidente)\b", re.I)
+
+
 def muda_com_o_tempo(frase):
+    if ESTAVEL.search(frase) and not JA.search(frase):
+        return False
     return bool(MUTAVEL.search(frase) or (AGORA.search(frase) and INTERROGA.search(frase)))
 
 
