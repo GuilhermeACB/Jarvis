@@ -3,6 +3,8 @@
 # Rodar:    py -3.12 jarvis.py
 
 import base64
+import audioop
+import collections
 import ctypes
 import datetime
 import email
@@ -103,18 +105,109 @@ def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False):
     falar_neural(texto, tom, pessoal)
 
 
-def ouvir(reconhecedor, microfone, espera=5):
+class Escuta:
+    """Grava o microfone sem parar, para nada se perder enquanto a frase anterior é reconhecida.
+    Com "gravar" devolvendo False (microfone desligado ou Jarvis falando), o som é jogado fora."""
+    GUARDAR = 12    # segundos, no máximo, esperando para serem ouvidos
+    COMECO = 0.5    # segundos devolvidos quando a escuta recomeça, para não cortar a primeira sílaba
+
+    def __init__(self, microfone, gravar):
+        self.original, self.gravar = microfone.stream, gravar
+        self.bloco, self.largura = microfone.CHUNK, microfone.SAMPLE_WIDTH
+        por_segundo = microfone.SAMPLE_RATE / microfone.CHUNK
+        self.fila = collections.deque(maxlen=int(self.GUARDAR * por_segundo))
+        self.lidos = collections.deque(maxlen=int(self.COMECO * por_segundo))
+        self.niveis = collections.deque(maxlen=int(8 * por_segundo))  # volume dos últimos 8 segundos
+        self.aviso, self.aberta, self.erro, self.ceder = threading.Condition(), True, None, None
+        self.tarefa = threading.Thread(target=self.capturar, daemon=True)
+        self.tarefa.start()
+
+    def capturar(self):
+        try:
+            while self.aberta:
+                som = self.original.read(self.bloco)
+                with self.aviso:
+                    if self.gravar():
+                        self.fila.append(som)
+                        self.niveis.append(audioop.rms(som, self.largura))
+                    else:
+                        self.fila.clear()
+                        self.lidos.clear()
+                    self.aviso.notify_all()
+        except Exception as erro:
+            with self.aviso:
+                self.erro = erro
+                self.aviso.notify_all()
+
+    def read(self, tamanho):
+        with self.aviso:
+            while not self.fila:
+                if self.ceder and self.ceder():
+                    raise sr.WaitTimeoutError("há resposta pronta")
+                if self.erro:
+                    raise OSError("o microfone parou de responder")
+                self.aviso.wait(0.1)
+                if not self.gravar():
+                    raise sr.WaitTimeoutError("microfone desligado")
+            if self.ceder and self.ceder():
+                raise sr.WaitTimeoutError("há resposta pronta")
+            self.lidos.append(self.fila.popleft())
+            return self.lidos[-1]
+
+    def devolver(self):
+        """Nada foi dito ainda: o finzinho do que já foi lido volta para a próxima escuta."""
+        with self.aviso:
+            self.fila.extendleft(reversed(self.lidos))
+            self.lidos.clear()
+
+    def limite(self):
+        """Volume a partir do qual é fala: um pouco acima do ruído de fundo, sem ser puxado pela própria voz."""
+        with self.aviso:
+            niveis = sorted(self.niveis)
+        return max(45, niveis[len(niveis) // 4] * 1.9) if len(niveis) > 10 else None
+
+    def close(self):
+        self.aberta = False
+        self.tarefa.join(2)
+        self.original.close()
+
+
+def preparar_escuta(reconhecedor, microfone, gravar):
+    microfone.stream = Escuta(microfone, gravar)
+    reconhecedor.dynamic_energy_threshold = False  # o ajuste da biblioteca sobe durante a fala e corta o fim da frase
+    reconhecedor.pause_threshold = 0.6             # silêncio que encerra a frase; o normal é 0,8
+    reconhecedor.non_speaking_duration = 0.5
+    reconhecedor.phrase_threshold = 0.2
+
+
+def ouvir(reconhecedor, microfone, espera=5, ceder=None):
     """Escuta uma frase e devolve o texto em minúsculas ('' se não entender)."""
+    escuta = microfone.stream
+    escuta.ceder = ceder
+    reconhecedor.energy_threshold = escuta.limite() or reconhecedor.energy_threshold
     try:
         audio = reconhecedor.listen(microfone, timeout=espera, phrase_time_limit=8)
-        texto = reconhecedor.recognize_google(audio, language="pt-BR")
-    except (sr.WaitTimeoutError, sr.UnknownValueError):
+    except sr.WaitTimeoutError:
+        escuta.devolver()
+        return ""
+    escuta.lidos.clear()
+    try:
+        achado = reconhecedor.recognize_google(audio, language="pt-BR", show_all=True)
+    except sr.UnknownValueError:
         return ""
     except sr.RequestError:
         print("Sem acesso ao reconhecimento de voz. Verifique a internet.")
         return ""
-    print(f"Você: {texto}")
+    # O Google manda vários palpites; se algum deles ouviu o nome do Jarvis, é esse que vale
+    palpites = [item.get("transcript", "") for item in (achado or {}).get("alternative", [])] if achado else []
+    texto = next((item for item in palpites if re.search(NOME, item.lower())), palpites[0] if palpites else "")
+    if texto:
+        print(f"Você: {texto}")
     return texto.lower()
+
+
+# O nome, e os jeitos como o reconhecimento costuma escrevê-lo. Os pedaços só valem no começo da frase
+NOME = r"(?:\b(?:d?j[aá]r?vis|jarvi|jarves|jarbas|j[aá]r? vis|garvis)\b|^(?:jar|vis)\b)[,]?\s*"
 
 
 ARQUIVO_EMAIL = os.path.join(PASTA, "email.txt")
@@ -2436,6 +2529,8 @@ def trabalhar(janela):
             microfone = sr.Microphone()
             microfone.__enter__()
             status("Ajustando o microfone, fique em silêncio...")
+            preparar_escuta(reconhecedor, microfone,
+                            lambda: janela.ouvindo and not (locutor and locutor.estado in ("falando", "pausada")))
             reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
             falar(saudacao())
             print('(Diga "Jarvis" seguido do comando.)')
@@ -2458,10 +2553,11 @@ def trabalhar(janela):
                     time.sleep(0.2)
                     continue
                 status(pesquisador.etapa or "Ouvindo... diga \"Jarvis\"")
-                frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1)
+                frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1,
+                              ceder=lambda: not pesquisador.prontas.empty())
                 if not janela.ouvindo:
                     continue
-                chamado = re.search(r"\b(?:jarvis|j[aá]rvis|jarbas)\b[,]?\s*(.*)", frase)
+                chamado = re.search(NOME + "(.*)", frase)
                 if chamado:
                     comando = chamado.group(1)
                     if not comando:
