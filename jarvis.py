@@ -2395,9 +2395,9 @@ def mudar_volume(comando):
 ASSUNTOS = (
     ("Conversa", ("qualquer pergunta", "nova conversa", "encerrar conversa", "repete", "parar a pesquisa", "histórico de pesquisas", "me chama de (nome)", "meus apelidos", "fala mais formal", "seja mais resenha")),
     ("Música", ("toca (música)", "coloca uma música do seu gosto", "coloca a playlist (nome)", "toca músicas do (artista)", "toca o álbum (nome)", "coloca (música) na fila", "que música é essa", "curte essa música",
-                "pausa", "volta a tocar", "próxima música", "música anterior")),
+                "toca minhas curtidas", "pausa", "volta a tocar", "próxima música", "música anterior")),
     ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads",
-                             "nova aba", "fecha a aba", "tela cheia", "digita (texto)")),
+                             "nova aba", "fecha a aba", "tela cheia", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
     ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
     ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
                              "me lembra de (algo) a cada hora", "meus lembretes")),
@@ -2405,8 +2405,8 @@ ASSUNTOS = (
     ("E-mail", ("meus e-mails", "lê o último e-mail", "lê o e-mail do (nome)", "marca todos os e-mails como lidos")),
     ("Jogos e sorteios", ("ganhei", "perdi", "como está o placar", "inicia o cronômetro", "cara ou coroa", "joga um dado", "escolhe entre (isso) e (aquilo)")),
     ("Contas, datas e notícias", ("quanto é (conta)", "quantos dias faltam para (data)", "que horas são", "previsão do tempo", "notícias", "cotação do dólar")),
-    ("Computador", ("volume (número)", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
-                    "desliga o computador", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
+    ("Computador", ("volume (número)", "brilho em (número)", "grava a tela", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
+                    "desliga o computador", "desliga o computador quando o jogo fechar", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
     ("Voz", ("coloca a voz do Marcelo", "coloca a voz do Alistair", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
     ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "faz uma cópia dos meus dados")))
 DICAS = ("Com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome.", "Depois da resposta, continue falando sem dizer meu nome.", "Dá para pedir duas coisas juntas: abre a Steam e toca um rock.")
@@ -2493,6 +2493,8 @@ def falar_do_relogio(diferenca):
 
 
 def comando_de_organizacao(comando):
+    if desligar_quando_fechar(" ".join(comando.split()).strip(" .,!?")):
+        return True
     """Ajuda por assunto e opções do próprio Jarvis. Devolve False se não for nada disso."""
     comando = " ".join(comando.split()).strip(" .,!?")
     if (achado := AJUDA_DE.fullmatch(comando)) and (certo := assunto_da_ajuda(achado["a"])):
@@ -2616,7 +2618,7 @@ def ler_historico():
 
 
 def salvar_historico(lista):
-    gravar(ARQUIVO_HISTORICO, json.dumps(lista[-50:], ensure_ascii=False, indent=1))
+    gravar(ARQUIVO_HISTORICO, json.dumps(lista[-200:], ensure_ascii=False, indent=1))
 
 
 # (o que a ordem faz, o que a pessoa precisa ter dito)
@@ -2669,6 +2671,18 @@ def estado_para_ia(pergunta):
     return "\n".join(linhas)
 
 
+LEMBRA_ANTES = re.compile(r"\b(?:convers(?:amos|ou|ando|a)|fal(?:amos|ou|ei|ando)|pergunt(?:ei|amos)|diss(?:e|emos)|respond(?:eu|ido))\b.*\b(?:ontem|anteontem|hoje|antes|aquele dia|outro dia|última|últimas|semana|noite|mais cedo|manhã|tarde)\b"
+                          r"|\b(?:ontem|anteontem|outro dia|última vez|mais cedo|hoje)\b.*\b(?:convers|fal(?:amos|ou|ei)|pergunt(?:ei|amos)|diss(?:e|emos))\w*|(?<!me )\b(?:lembra|recorda) (?:d[eao]|d?aquel[ea]|quando|o que|que (?:eu|a gente))\b|\bo que (?:eu|a gente) (?:te |já |andou |andei )*(?:pergunt|convers|fal)\w+", re.I)
+
+
+def conversas_antigas(pergunta):
+    """Resumo das últimas conversas, só quando a pergunta é sobre elas. O que era pessoal não vai."""
+    if not LEMBRA_ANTES.search(pergunta):
+        return []
+    return [f"{datetime.datetime.fromtimestamp(item['quando']):%d/%m %H:%M} ele: {(item.get('entendido') or item['pergunta'])[:140]} / você: {item['resumo'][:160]}"
+            for item in ler_historico()[-40:] if not item.get("pessoal")]
+
+
 def trocar_ele(comando):
     """"Fecha ela", logo depois de "abre a Steam", é "fecha a Steam"."""
     achado = SOBRE_ELE.fullmatch(comando.strip(" .,!?"))
@@ -2696,7 +2710,8 @@ class Pesquisador:
         self.ignorou = False    # a IA achou que a última frase não era com o Jarvis
         self.mb = 0             # memória usada pela última pesquisa, para diagnóstico
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
-        self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
+        # Perguntas e respostas desta conversa, para dar contexto. Se o Jarvis acabou de ser reaberto, continua de onde parou
+        self.sessao = [item for item in ler_historico()[-10:] if 0 <= time.time() - item["quando"] < 900 and not item.get("pessoal")]
         self.seguindo = False   # ouvindo a continuação da conversa, sem precisar do nome
         self.obedecendo = False  # executando uma ordem que a IA entendeu: se ninguém atender, não volta para ela
 
@@ -2858,7 +2873,7 @@ class Pesquisador:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
                                           "outras": ouvidas["outras"] if self.falado and ouvidas["frase"] and ouvidas["frase"] in pergunta.lower() else [],
                                           "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": lembradas,
-                                          "estado": estado_para_ia(pergunta), "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
+                                          "estado": estado_para_ia(pergunta), "passado": conversas_antigas(pergunta), "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
                 if recado["tipo"] == "etapa":
@@ -2962,8 +2977,12 @@ class Pesquisador:
         self.obedecendo = True
         try:
             for i, ordem in enumerate(certas):
-                antes = esperando_sim, esperando_tela
+                antes, janela = (esperando_sim, esperando_tela), win32gui.GetForegroundWindow()
                 executar(ordem)
+                if re.match(r"abr\w+ ", ordem) and i + 1 < len(certas) and certas[i + 1].startswith("digita "):
+                    if not esperar_programa(janela):
+                        falar("O programa demorou para abrir, então não digitei nada.")
+                        break
                 if aguardando_musica or montando_modo or (esperando_sim and esperando_sim is not antes[0]) or (esperando_tela and esperando_tela is not antes[1]):
                     if certas[i + 1:]:
                         print(f"(Ficou faltando: {' / '.join(certas[i + 1:])})")
@@ -3534,6 +3553,17 @@ def conferir_desligamento():
     marcado = desligamento
     if not marcado:
         return
+    if marcado.get("programa"):  # esperando um programa fechar
+        if time.time() < marcado["olhar"]:
+            return
+        marcado["olhar"] = time.time() + 10
+        if marcado["programa"] in processos_abertos():
+            marcado["sumiu"] = 0
+            return
+        marcado["sumiu"] += 1
+        if marcado["sumiu"] > 1:  # duas vezes seguidas: fechou mesmo, e não só reiniciou
+            desligamento = {"acao": marcado["acao"], "quando": time.time() + 60, "avisou": False}
+        return
     falta = marcado["quando"] - time.time()
     if falta < -120:  # o computador dormiu e passou da hora: não desliga de surpresa
         desligamento = None
@@ -3544,6 +3574,35 @@ def conferir_desligamento():
         marcado["avisou"] = True
         falar(f"Atenção: vou {marcado['acao']} o computador em um minuto. Para impedir, diga: Jarvis, cancela.", tom="alerta")
         mostrar_barra("fim")
+
+
+QUANDO_FECHAR = re.compile(r"(?P<acao>deslig|reinici|suspend|coloc|bot|põe)\w* .*?\b(?:pc|computador|máquina|notebook|windows)\b(?: (?:pra|para) (?:dormir|suspender))? (?:quando|assim que|depois que|na hora que) (?P<fim>.+)")
+
+
+def desligar_quando_fechar(comando):
+    """"Desliga o PC quando o jogo fechar". Devolve False se não for isso."""
+    global esperando_sim
+    achado = QUANDO_FECHAR.search(comando)
+    if not achado or re.search(ANOTAR, comando) or re.search(r"\b(?:não|me lembr\w+|por ?que|como)\b", comando[:achado.start("fim")]):
+        return False
+    fim = re.match(r"(?:(?:eu|o|a|essa?|esta|meu|minha|acabar|terminar|fechar|sair|parar|de|do|da|jogar) )*(?P<nome>.+?)?(?: (?:fechar|acabar|terminar|sair|parar|encerrar|for fechado))?$", achado["fim"])
+    if not re.search(r"\b(?:fech|acab|termin|sair|par|encerr)\w*", achado["fim"]):
+        return False
+    nome = (fim["nome"] or "jogo").strip()
+    if re.fullmatch(r"(?:jogo|game|jogar|partida|partidas|fechar|acabar|terminar|sair|parar)", nome):
+        janelas = [(opcoes[-1], grupo) for opcoes, grupo, _ in janelas_abertas() if isinstance(grupo, str) and PASTA_DE_JOGO.search(grupo)]
+        nome = "jogo"
+    else:
+        certo, achadas = achar_janelas(nome_do_programa(nome))
+        janelas = [(certo, grupo) for _, grupo, janela in janelas_abertas() if janela in achadas and isinstance(grupo, str)]
+    if not janelas:
+        falar("Não achei nenhum jogo aberto agora." if nome == "jogo" else f"Não encontrei {nome} aberto.")
+        return True
+    certo, caminho = re.sub(r"[™®©]", "", janelas[0][0]).strip(), janelas[0][1]
+    acao = {"deslig": "desligar", "reinici": "reiniciar"}.get(achado["acao"], "suspender")
+    falar(f"Posso {acao} o computador quando {certo} fechar?{alarme_antes_de()}")
+    esperando_sim = acao, {"programa": caminho, "nome": certo}, time.time() + 30
+    return True
 
 
 def alarme_antes_de(quando=0):
@@ -3593,7 +3652,10 @@ def comando_do_computador(comando):
             marcar_como_lidos(quando)
             return True
         if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
-            if quando:
+            if isinstance(quando, dict):
+                desligamento = {"acao": acao, **quando, "olhar": 0, "sumiu": 0}
+                falar(f"Certo. Quando {quando['nome']} fechar, aviso e depois de um minuto vou {acao}. Para desistir, diga: cancela o desligamento.")
+            elif quando:
                 desligamento = {"acao": acao, "quando": quando, "avisou": quando - time.time() <= 60}
                 falar(f"Certo. Vou {acao} às {datetime.datetime.fromtimestamp(quando):%H:%M}. Para desistir, diga: cancela o desligamento.")
             else:
@@ -4909,7 +4971,7 @@ ATALHOS_FALADOS = tuple((re.compile(_VAI + padrao + _JA), teclas, navegador) for
     (r"desfaz\w*(?: isso)?|dá (?:um )?(?:control|ctrl) z", "ctrl z", False),
     (r"selecion\w+ tudo", "ctrl a", False),
     (r"salv\w+ (?:o arquivo|o documento|isso aí)", "ctrl s", False)))
-TECLAS = {"ctrl": win32con.VK_CONTROL, "shift": win32con.VK_SHIFT, "alt": win32con.VK_MENU, "tab": win32con.VK_TAB, "f5": win32con.VK_F5, "f11": win32con.VK_F11, "left": win32con.VK_LEFT, "enter": win32con.VK_RETURN}
+TECLAS = {"win": win32con.VK_LWIN, "ctrl": win32con.VK_CONTROL, "shift": win32con.VK_SHIFT, "alt": win32con.VK_MENU, "tab": win32con.VK_TAB, "f5": win32con.VK_F5, "f11": win32con.VK_F11, "left": win32con.VK_LEFT, "enter": win32con.VK_RETURN}
 PASTAS = {"downloads": "374DE290-123F-4565-9164-39C4925E467B", "documentos": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "imagens": "33E28130-4E1E-4676-835A-98395C3BC3BB", "fotos": "33E28130-4E1E-4676-835A-98395C3BC3BB",
           "vídeos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC", "músicas": "4BD8D571-6D19-48D3-BE97-422220080E43", "área de trabalho": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"}
 ABRIR_PASTA = re.compile(_VAI + r"(?:abr|mostr|entr)\w* (?:(?:a|o|as|os|na|no|minha|meu|minhas|meus|pasta|de|do|da|dos|das) )*(?P<nome>downloads?|documentos|imagens|fotos|vídeos|músicas|prints?|capturas de tela|área de trabalho)" + _JA)
@@ -5099,6 +5161,146 @@ SEPARAR_PEDIDOS = re.compile(rf"(?:,? e(?: (?:depois|também|aí|já|aproveita e
 UM_SO = re.compile(r"\b(?:anot\w+|adicion\w+|lembr\w+|lista|digit\w+|escrev\w+|pesquis\w+|procur\w+|modo|tarefa|guard\w+|não|se|quando|traduz\w*|cont\w+|expli\w+)\b")
 
 
+_FIM_DITO = r"(?:,? (?:por favor|aí|agora|jarvis|(?:pra|para) mim|um pouco|um pouquinho|mais|bem|só|já))*"
+_SOM = ((re.compile(_POLIDO + r"(?:(?:bem |um pouco |um pouquinho )?mais alto|aument(?:a|ar|e)|(?:tá|está) (?:muito )?baixo)" + _FIM_DITO), "aumenta o volume"),
+        (re.compile(_POLIDO + r"(?:(?:bem |um pouco |um pouquinho )?mais baixo|abaix(?:a|ar|e)|diminu(?:i|ir|a)|(?:tá|está) (?:muito )?alto)" + _FIM_DITO), "abaixa o volume"),
+        (re.compile(_POLIDO + r"(?:toc\w+ (?:a próxima|outra)(?: música)?|(?:pul|pass)(?:a|ar|e) (?:essa|esta)(?: música)?|(?:troc|mud)(?:a|ar|e) (?:de |a |essa |esta )?música|outra música)" + _FIM_DITO), "próxima música"),
+        (re.compile(_POLIDO + r"(?:volt(?:a|ar|e) (?:essa|a anterior|a de antes|a última)|toc\w+ a anterior)" + _FIM_DITO), "música anterior"),
+        (re.compile(_POLIDO + r"(?:par(?:a|ar|e)|tir(?:a|ar|e)|deslig(?:a|ar|ue)) (?:o |esse |meu )?(?P<o>timer|temporizador)" + _FIM_DITO), "cancela o timer"))
+TIRAR_SOM = re.compile(_POLIDO + r"(?:(?:tir(?:a|ar|e)|cort(?:a|ar|e)|deslig(?:a|ar|ue)|mut(?:a|ar|e)) (?:todo )?(?:o )?(?:som|áudio|pc|computador)(?: do (?:pc|computador))?|deix\w+ (?:o pc |tudo )?(?:no )?mudo|mute|muta)" + _FIM_DITO)
+VOLTAR_SOM = re.compile(_POLIDO + r"(?:volt(?:a|ar|e) (?:com )?|lig(?:a|ar|ue) |ativ(?:a|ar|e) |tir(?:a|ar|e) (?=do mudo))(?:o )?(?:som|áudio|do mudo)(?: do (?:pc|computador))?(?: de novo)?" + _FIM_DITO)
+NO_YOUTUBE = re.compile(_POLIDO + r"(?:abr\w+ (?:o )?youtube e (?:procur|pesquis|busc|coloc|bot)\w* (?:por |sobre )?(?P<a>.+)|(?:procur|pesquis|busc)\w* (?:por )?(?P<b>.+?) no youtube|(?:procur|pesquis|busc)\w* no youtube (?:por |sobre )?(?P<c>.+))")
+ENTRAR_EM = re.compile(_POLIDO + r"(?:abr\w+|entr\w+|vai|mostr\w+) (?:n?[oa] )?(?P<onde>site|página|instagram|insta|twitter|x|tiktok|canal|perfil|twitch|facebook)(?: oficial)? (?:d[aeo]s? )(?P<quem>.+?)(?: (?:por favor|aí|agora))*")
+BRILHO = re.compile(_POLIDO + r"(?:(?P<acao>aument|sob|sub|abaix|baix|diminu|coloc|deix|bot|põe|mud)\w* )?(?:o |a )?(?:brilho|luz)(?: d[ao] (?:tela|monitor|pc|minha tela))?(?: (?:no|em|pra|para|a|pro))?(?: ?(?P<nivel>\d{1,3}|máximo|mínimo|metade)(?: ?%| por cento)?)?" + _FIM_DITO)
+CURTIDAS = re.compile(_POLIDO + r"(?:toc\w+|coloc\w+|bot\w+|põe|quero ouvir) (?:as |a )?(?:minhas? )?(?:músicas? |playlist (?:de |das )?)?(?:que eu )?(?:curtidas?|curti|salvas|favoritas)(?: (?:no|do) spotify)?" + _FIM_DITO)
+GRAVAR_TELA = re.compile(_POLIDO + r"(?:(?P<para>par\w+ (?:de gravar|a gravação)|termin\w+ (?:de gravar|a gravação))|(?:grav\w+|film\w+|comec\w+ a gravar|inici\w+ a gravação)(?: d?(?:a |o )?(?:minha |meu |essa |esse )?(?:tela|jogo|partida|gameplay|vídeo|isso))?(?: da tela| do jogo)?)" + _FIM_DITO)
+NOTA_ESCRITA = re.compile(_POLIDO + r"abr\w+ (?:o |um )?bloco de notas e (?:digit|escrev|coloc)\w* (?P<texto>.+)")
+MENSAGEM = re.compile(_POLIDO + r"(?:mand|envi|escrev)\w* (?:uma )?(?:mensagem|msg|zap|áudio|whats ?app)\b.*")
+TELAS_DO_WINDOWS = ((r"bluetooth", "bluetooth", "ms-settings:bluetooth"), (r"wi-?fi|rede sem fio", "Wi-Fi", "ms-settings:network-wifi"), (r"(?:windows update|atualiz\w+ (?:o |do )?windows)", "atualizações do Windows", "ms-settings:windowsupdate"),
+                    (r"configurações d[eo] som", "som", "ms-settings:sound"), (r"configurações d[ea] (?:tela|vídeo)", "tela", "ms-settings:display"), (r"papel de parede", "papel de parede", "ms-settings:personalization-background"))
+MEXER_NO_WINDOWS = re.compile(_POLIDO + r"(?:abr|lig|deslig|ativ|desativ|conect|desconect|atualiz|mostr|troc|mud)\w* .+")
+
+
+def mudar_brilho(escolher):
+    """Muda o brilho dos monitores que aceitam ordem do computador. "escolher" recebe o atual e devolve o novo, de 0 a 100. None se nenhum aceitar."""
+    class Monitor(ctypes.Structure):
+        _fields_ = [("numero", ctypes.c_void_p), ("nome", ctypes.c_wchar * 128)]
+    telas, ficou, dll = [], None, ctypes.windll.dxva2
+    juntar_tela = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(lambda tela, *_: telas.append(tela) or 1)
+    ctypes.windll.user32.EnumDisplayMonitors(None, None, juntar_tela, 0)
+    for tela in telas:
+        quantos = ctypes.c_ulong()
+        if not dll.GetNumberOfPhysicalMonitorsFromHMONITOR(ctypes.c_void_p(tela), ctypes.byref(quantos)) or not quantos.value:
+            continue
+        monitores = (Monitor * quantos.value)()
+        if not dll.GetPhysicalMonitorsFromHMONITOR(ctypes.c_void_p(tela), quantos, monitores):
+            continue
+        for monitor in monitores:
+            menor, atual, maior = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
+            numero = ctypes.c_void_p(monitor.numero)
+            if dll.GetMonitorBrightness(numero, ctypes.byref(menor), ctypes.byref(atual), ctypes.byref(maior)) and maior.value > menor.value:
+                faixa = maior.value - menor.value
+                novo = max(5, min(100, escolher(round((atual.value - menor.value) * 100 / faixa))))  # nunca apaga a tela de vez
+                if dll.SetMonitorBrightness(numero, ctypes.c_ulong(menor.value + round(novo * faixa / 100))):
+                    ficou = novo
+            dll.DestroyPhysicalMonitor(numero)
+    return ficou
+
+
+def tocar_curtidas():
+    try:
+        aparelho = dispositivo_spotify()
+        if not aparelho:
+            falar("Abra o Spotify neste computador e peça de novo.")
+            return
+        falar("Tocando as suas curtidas")
+        api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"context_uri": f"spotify:user:{api_spotify('GET', '/me')['id']}:collection"})
+    except Exception as erro:
+        print(f"(Spotify: {erro})")
+        falar("O Spotify não deixou tocar direto. Abri as suas curtidas, é só dar play.")
+        abrir_app("spotify:collection", "https://open.spotify.com/collection/tracks")
+
+
+def esperar_programa(antes, limite=6):
+    """Espera a janela nova chegar na frente, para o texto não cair no programa errado."""
+    fim = time.time() + limite
+    while time.time() < fim:
+        janela = win32gui.GetForegroundWindow()
+        if janela and janela != antes and win32gui.GetWindowText(janela):
+            time.sleep(0.5)
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def comando_do_dia_a_dia(comando):
+    """Jeitos curtos de pedir e coisas do dia a dia. Devolve False se não for com ele."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    for padrao, certo in _SOM:
+        if padrao.fullmatch(comando):
+            executar_um(certo)
+            return True
+    if re.fullmatch(_POLIDO + r"quanto tempo (?:ainda )?falta", comando):
+        executar_um("quanto falta pro " + ("timer" if any(item.get("tipo") == "timer" for item in ler_lembretes()) else "alarme"))
+    elif TIRAR_SOM.fullmatch(comando) and not pede_energia(comando):
+        apertar(win32con.VK_VOLUME_UP)  # aumentar sempre tira do mudo; assim o toque seguinte sempre põe no mudo
+        apertar(win32con.VK_VOLUME_MUTE)
+    elif VOLTAR_SOM.fullmatch(comando):
+        apertar(win32con.VK_VOLUME_UP)
+        falar("Som de volta.")
+    elif achado := NO_YOUTUBE.fullmatch(comando):
+        busca = achado["a"] or achado["b"] or achado["c"]
+        falar(f"Procurando {busca} no YouTube")
+        webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(busca))
+    elif achado := ENTRAR_EM.fullmatch(comando):
+        onde = {"insta": "instagram", "x": "twitter", "site": "site oficial", "página": "página oficial", "canal": "canal youtube", "perfil": "perfil"}.get(achado["onde"], achado["onde"])
+        falar(f"Procurando {achado['onde']} de {achado['quem']}. É só clicar no primeiro.")
+        webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote_plus(f"{onde} {achado['quem']}"))
+    elif (achado := BRILHO.fullmatch(comando)) and (achado["acao"] or achado["nivel"]) and "luz" not in comando.split(" da tela")[0].split()[-1:]:
+        nivel = {"máximo": 100, "mínimo": 5, "metade": 50}.get(achado["nivel"]) or (int(achado["nivel"]) if achado["nivel"] else None)
+        sobe = bool(re.match(r"aument|sob|sub", achado["acao"] or ""))
+        if nivel is None and not re.match(r"aument|sob|sub|abaix|baix|diminu", achado["acao"] or ""):
+            falar("Quanto de brilho? Diga, por exemplo: brilho em cinquenta.")
+            return True
+        ficou = mudar_brilho(lambda atual: nivel if nivel is not None else atual + (20 if sobe else -20))
+        falar(f"Brilho em {ficou} por cento." if ficou else "Este monitor não aceita mudar o brilho pelo computador. Use os botões dele.")
+    elif CURTIDAS.fullmatch(comando) and os.path.exists(ARQUIVO_ID):
+        tocar_curtidas()
+    elif achado := GRAVAR_TELA.fullmatch(comando):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR") as chave:
+                ligada = winreg.QueryValueEx(chave, "AppCaptureEnabled")[0]
+        except OSError:
+            ligada = 0
+        if not ligada:
+            falar("A gravação do Windows está desligada. Abri as configurações: ligue a captura e peça de novo.")
+            os.startfile("ms-settings:gaming-gamedvr")
+            return True
+        combinar("win alt r")
+        falar("Parei. O vídeo fica na pasta Capturas, em Vídeos." if achado["para"] else "Gravando o programa que está na frente. Para terminar, diga: para de gravar.")
+    elif achado := NOTA_ESCRITA.fullmatch(comando):
+        if re.match(r"(?:uma?|algo|alguma|qualquer)\b", achado["texto"]) and pesquisador and pesquisador.configurada() and not pesquisador.obedecendo:
+            pesquisador.perguntar(comando)  # "escreve um poema": quem cria é a IA
+            return True
+        antes = win32gui.GetForegroundWindow()
+        falar("Abrindo o bloco de notas")
+        os.startfile("notepad.exe")
+        if esperar_programa(antes):
+            digitar(achado["texto"][:1].upper() + achado["texto"][1:])
+        else:
+            falar("O bloco de notas demorou para abrir. Peça de novo só para digitar.")
+    elif MENSAGEM.fullmatch(comando) and re.search(r"\b(?:whats ?app|zap)\b", comando):
+        falar("Abri o WhatsApp, mas mandar mensagem sozinho eu não faço. Abra a conversa e diga: digita, e o texto.")
+        abrir_app("whatsapp:", "https://web.whatsapp.com")
+    elif MEXER_NO_WINDOWS.fullmatch(comando) and (tela := next(((nome, endereco) for padrao, nome, endereco in TELAS_DO_WINDOWS if re.search(rf"\b(?:{padrao})\b", comando)), None)):
+        falar(f"Abri a tela de {tela[0]}. " + ("Ligar e desligar é com um clique." if tela[0] in ("bluetooth", "Wi-Fi") else "O resto é por ali."))
+        os.startfile(tela[1])
+    else:
+        return False
+    return True
+
+
 def separar_pedidos(comando):
     """"Abre a Steam e toca um rock" vira dois pedidos. Na dúvida, devolve um só."""
     if UM_SO.search(comando) or re.search(PERGUNTA, comando):
@@ -5167,7 +5369,7 @@ def executar_um(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (comando_do_dia_a_dia(comando) or mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
