@@ -2912,6 +2912,16 @@ def encerrar_conversa():
     falar("Conversa encerrada. Quando precisar, é só me chamar.")
 
 
+VER_NOMES = re.compile(r"(?:(?:jarvis|e|me|fala|diz|mostra|lista) )*(?:(?:quais|que) (?:são |é )?)?(?:(?:os|as|meus|outros|nomes?|apelidos?|guardados|registrados|salvos) ?){2,}(?:(?:que )?(?:você )?(?:tem|guardou|registrou|sabe|conhece)(?: (?:guardados?|registrados?|salvos?|pra mim|para mim))*)?"
+                       r"|(?:de )?(?:quais|que) (?:outros )?(?:nomes|apelidos) (?:você )?(?:pode|sabe|consegue|tem) .*(?:me chamar|guardad\w+|registrad\w+|salv\w+|pra mim|para mim)")
+
+
+def nomes_guardados():
+    """Os outros jeitos de chamar a pessoa, do mais recente para o mais antigo. Só são usados quando ela pede."""
+    nomes = ler_ajustes().get("nomes", [])
+    return [nome for nome in nomes if isinstance(nome, str) and sem_enfeite(nome) != sem_enfeite(tratamento)] if isinstance(nomes, list) else []
+
+
 def comando_de_conversa(comando):
     """Como chamar o usuário e quando largar o assunto. Fica aqui, e não na IA, que esquece e volta ao tema anterior."""
     global tratamento
@@ -2921,6 +2931,10 @@ def comando_de_conversa(comando):
         ajuste_do_jeito = "amigo" if amigavel else "formal"
         salvar_ajuste("jeito", ajuste_do_jeito)
         falar(f"Demorou, {tratamento}! Agora é só na resenha." if amigavel else "Certo. Passo a falar de modo mais formal.")
+        return True
+    if VER_NOMES.fullmatch(comando.strip(" .,!?")):
+        nomes = nomes_guardados()
+        falar(f"Agora uso só {tratamento}. " + (f"Também tenho guardado: {juntar(nomes)}. Para trocar, diga: me chama de {nomes[0]}." if nomes else "Não tenho outro nome guardado."), pessoal=True)
         return True
     if re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando):
         return False
@@ -2932,7 +2946,7 @@ def comando_de_conversa(comando):
         recusado = re.search(r"\bme (?:cham|trat)\w+ (?:mais )?(?:de|por|como) (.+)", comando)
         recusado = re.sub(SOBRA, "", recusado[1]).strip(" .,!?") if recusado else tratamento
         # "não me chama de senhor" não pode virar "senhor"
-        novo = tratamento if sem_enfeite(recusado) != sem_enfeite(tratamento) else "parceiro" if sem_enfeite(recusado) != "parceiro" else "chefe"
+        novo = tratamento if sem_enfeite(recusado) != sem_enfeite(tratamento) else next(iter(nomes_guardados()), "parceiro" if sem_enfeite(recusado) != "parceiro" else "chefe")
     elif achado:
         novo = re.sub(SOBRA, "", re.split(r",? (?:e )?não (?:de|mais|me)\b", achado[1])[0]).strip(" .,!?")
         if not novo or len(novo.split()) > 4 or len(novo) > 40:
@@ -2942,6 +2956,8 @@ def comando_de_conversa(comando):
         return True
     else:
         return False
+    if sem_enfeite(novo) != sem_enfeite(tratamento):  # o de antes fica guardado, para poder voltar
+        salvar_ajuste("nomes", [tratamento] + [nome for nome in nomes_guardados() if sem_enfeite(nome) != sem_enfeite(novo)][:9])
     tratamento = novo
     try:
         with open(ARQUIVO_TRATAMENTO, "w", encoding="utf-8") as arquivo:  # se estragar, ele volta a "senhor"
