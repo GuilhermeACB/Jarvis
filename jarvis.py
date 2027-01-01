@@ -14,6 +14,7 @@ import os
 import queue
 import re
 import secrets
+import struct
 import sys
 import tempfile
 import threading
@@ -28,7 +29,10 @@ from email.utils import parseaddr
 
 try:
     import speech_recognition as sr
+    import win32api
     import win32com.client
+    import win32con
+    import win32gui
 except ImportError as erro:
     print(f"Falta instalar uma biblioteca: {erro.name}")
     print("Rode: py -3.12 -m pip install SpeechRecognition PyAudio pywin32")
@@ -366,11 +370,138 @@ def executar(comando):
 FUNDO, PAINEL, AZUL, TEXTO, APAGADO = "#050b14", "#0b1828", "#35d6ff", "#d9f6ff", "#5d7f95"
 
 
+def criar_icone():
+    """Desenha o ícone do reator (32x32) e devolve o caminho do arquivo .ico."""
+    pixels = bytearray()
+    for y in range(32):
+        for x in range(32):
+            raio = ((x - 15.5) ** 2 + (y - 15.5) ** 2) ** 0.5
+            if raio < 5.5:
+                pixels += bytes((255, 243, 191, 255))  # azul, verde, vermelho, opacidade
+            elif 9 < raio < 13.5:
+                pixels += bytes((255, 214, 53, 255))
+            elif raio < 15.5:
+                pixels += bytes((40, 24, 11, 255))
+            else:
+                pixels += bytes(4)
+    imagem = struct.pack("<IiiHHIIiiII", 40, 32, 64, 1, 32, 0, 0, 0, 0, 0, 0) + pixels + bytes(128)
+    cabecalho = struct.pack("<HHHBBBBHHII", 0, 1, 1, 32, 32, 0, 0, 1, 32, len(imagem), 22)
+    caminho = os.path.join(tempfile.gettempdir(), "jarvis_reator.ico")
+    with open(caminho, "wb") as arquivo:
+        arquivo.write(cabecalho + imagem)
+    return caminho
+
+
+class Bandeja:
+    """Ícone ao lado do relógio. Roda em outra thread e avisa a janela por uma fila."""
+    CLASSE = "JarvisBandeja"
+    AVISO = win32con.WM_USER + 20
+    ABRIR, MICROFONE, SAIR = 1, 2, 3
+
+    def __init__(self, janela, icone):
+        self.janela = janela
+        self.icone = icone
+        self.hwnd = None
+        self.ativa = False
+        self.pronta = threading.Event()
+        self.thread = threading.Thread(target=self.rodar, daemon=True)
+        self.thread.start()
+        self.pronta.wait(5)
+
+    def rodar(self):
+        try:
+            classe = win32gui.WNDCLASS()
+            classe.hInstance = win32api.GetModuleHandle(None)
+            classe.lpszClassName = self.CLASSE
+            classe.lpfnWndProc = {
+                self.AVISO: self.clique,
+                win32con.WM_COMMAND: self.menu,
+                win32con.WM_CLOSE: self.fechar,
+                # O Windows avisa quando a barra de tarefas reinicia e perde os ícones
+                win32gui.RegisterWindowMessage("TaskbarCreated"): self.mostrar_icone,
+            }
+            win32gui.RegisterClass(classe)
+            self.hwnd = win32gui.CreateWindow(self.CLASSE, self.CLASSE, 0, 0, 0, 0, 0, 0, 0,
+                                              classe.hInstance, None)
+            self.imagem = win32gui.LoadImage(0, self.icone, win32con.IMAGE_ICON, 0, 0,
+                                             win32con.LR_LOADFROMFILE | win32con.LR_DEFAULTSIZE)
+            self.mostrar_icone()
+        except Exception as erro:
+            print(f"(ícone perto do relógio indisponível: {erro})")
+            self.pronta.set()
+            return
+        self.pronta.set()
+        win32gui.PumpMessages()
+
+    def mostrar_icone(self, *_):
+        dados = (self.hwnd, 0, win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP,
+                 self.AVISO, self.imagem, "J.A.R.V.I.S.")
+        self.ativa = False
+        for acao in (win32gui.NIM_ADD, win32gui.NIM_MODIFY):  # se já existir, só atualiza
+            try:
+                win32gui.Shell_NotifyIcon(acao, dados)
+                self.ativa = True
+                break
+            except win32gui.error:
+                pass
+        return 0
+
+    def avisar(self, texto):
+        try:
+            win32gui.Shell_NotifyIcon(win32gui.NIM_MODIFY, (
+                self.hwnd, 0, win32gui.NIF_INFO, self.AVISO, self.imagem, "J.A.R.V.I.S.",
+                texto, 10, "J.A.R.V.I.S."))
+        except win32gui.error:
+            pass
+
+    def clique(self, hwnd, mensagem, wparam, lparam):
+        if lparam == win32con.WM_LBUTTONUP:
+            self.janela.fila_bandeja.put("abrir")
+        elif lparam == win32con.WM_RBUTTONUP:
+            menu = win32gui.CreatePopupMenu()
+            marcado = win32con.MF_CHECKED if self.janela.ouvindo else win32con.MF_UNCHECKED
+            win32gui.AppendMenu(menu, win32con.MF_STRING, self.ABRIR, "Abrir o Jarvis")
+            win32gui.AppendMenu(menu, win32con.MF_STRING | marcado, self.MICROFONE, "Microfone ligado")
+            win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, self.SAIR, "Sair")
+            x, y = win32gui.GetCursorPos()
+            try:
+                win32gui.SetForegroundWindow(hwnd)  # sem isso o menu não some ao clicar fora
+            except win32gui.error:
+                pass
+            win32gui.TrackPopupMenu(menu, win32con.TPM_RIGHTBUTTON, x, y, 0, hwnd, None)
+            win32gui.PostMessage(hwnd, win32con.WM_NULL, 0, 0)
+            win32gui.DestroyMenu(menu)
+        return 0
+
+    def menu(self, hwnd, mensagem, wparam, lparam):
+        pedido = {self.ABRIR: "abrir", self.MICROFONE: "microfone", self.SAIR: "sair"}.get(wparam & 0xFFFF)
+        if pedido:
+            self.janela.fila_bandeja.put(pedido)
+        return 0
+
+    def fechar(self, hwnd, *_):
+        try:
+            win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (hwnd, 0))
+        except win32gui.error:
+            pass
+        win32gui.DestroyWindow(hwnd)
+        win32gui.PostQuitMessage(0)
+        return 0
+
+    def encerrar(self):
+        if self.ativa:
+            win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+            self.thread.join(3)
+
+
 class Janela:
     def __init__(self):
         self.fila_tela = queue.Queue()      # o que vai aparecer na janela
         self.fila_comandos = queue.Queue()  # comandos digitados ou dos botões
+        self.fila_bandeja = queue.Queue()   # cliques no ícone perto do relógio
         self.ouvindo = True
+        self.avisou = False
         self.passo = 0
 
         self.raiz = tk.Tk()
@@ -408,6 +539,32 @@ class Janela:
                   font=("Segoe UI", 10, "bold"), padx=14).pack(side="left", padx=(8, 0), fill="y")
         self.entrada.focus_set()
 
+        icone = criar_icone()
+        self.raiz.iconbitmap(icone)
+        self.bandeja = Bandeja(self, icone)
+        self.raiz.protocol("WM_DELETE_WINDOW", self.esconder)
+        self.raiz.bind("<Unmap>", self.minimizou)
+
+    def minimizou(self, evento):
+        if evento.widget is self.raiz and self.raiz.state() == "iconic" and self.bandeja.ativa:
+            self.esconder()
+
+    def esconder(self):
+        """Tira a janela da tela; o Jarvis continua no ícone perto do relógio."""
+        if not self.bandeja.ativa:
+            self.raiz.destroy()  # sem o ícone não haveria como reabrir
+            return
+        self.raiz.withdraw()
+        if not self.avisou:
+            self.avisou = True
+            self.bandeja.avisar("Continuo funcionando aqui. Clique no ícone para me abrir.")
+
+    def mostrar(self):
+        self.raiz.deiconify()
+        self.raiz.lift()
+        self.raiz.focus_force()
+        self.entrada.focus_set()
+
     def botao(self, pai, texto, acao):
         botao = tk.Button(pai, text=texto, command=acao, bg=PAINEL, fg=TEXTO, relief="flat",
                           activebackground=AZUL, activeforeground=FUNDO, font=("Segoe UI", 9), pady=5)
@@ -436,6 +593,15 @@ class Janela:
         pass
 
     def atualizar(self):
+        while not self.fila_bandeja.empty():
+            pedido = self.fila_bandeja.get()
+            if pedido == "abrir":
+                self.mostrar()
+            elif pedido == "microfone":
+                self.alternar_microfone()
+            elif pedido == "sair":
+                self.raiz.destroy()
+                return
         while not self.fila_tela.empty():
             item = self.fila_tela.get()
             if item is None:
@@ -448,7 +614,8 @@ class Janela:
             self.historico.insert("end", item, "jarvis" if item.startswith("JARVIS") else "")
             self.historico.see("end")
             self.historico.config(state="disabled")
-        self.desenhar()
+        if self.raiz.state() != "withdrawn":
+            self.desenhar()
         self.raiz.after(60, self.atualizar)
 
     def desenhar(self):
@@ -530,6 +697,11 @@ def console(mostrar):
 
 
 def main():
+    # Se o Jarvis já estiver aberto em segundo plano, mostra aquele em vez de abrir outro
+    aberto = win32gui.FindWindow(Bandeja.CLASSE, None)
+    if aberto:
+        win32gui.PostMessage(aberto, win32con.WM_COMMAND, Bandeja.ABRIR, 0)
+        return
     janela = Janela()
     saida = sys.stdout
     sys.stdout = janela
@@ -539,6 +711,7 @@ def main():
         janela.atualizar()
         janela.raiz.mainloop()
     finally:
+        janela.bandeja.encerrar()
         sys.stdout = saida
         console(True)
 
