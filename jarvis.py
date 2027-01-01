@@ -1099,7 +1099,42 @@ def token_spotify():
     return autorizar(client_id)
 
 
+class BuscaLimitada(Exception):
+    """O Spotify pediu para parar de buscar por um tempo."""
+
+
+def busca_limitada():
+    """Até quando o Spotify não aceita buscas, ou 0."""
+    ate = ler_ajustes().get("busca_ate", 0)
+    return ate if isinstance(ate, (int, float)) and ate > time.time() else 0
+
+
+def falha_spotify(erro, nome="", tipo="Não consegui tocar no Spotify."):
+    print(f"Erro no Spotify: {erro}")
+    if not isinstance(erro, BuscaLimitada):
+        falar(tipo)
+        return
+    volta = dizer_quando(datetime.datetime.fromtimestamp(busca_limitada() or time.time()), datetime.datetime.now())
+    if nome:
+        abrir_app("spotify:search:" + urllib.parse.quote(nome), "https://open.spotify.com/search/" + urllib.parse.quote(nome))
+    falar(f"O Spotify limitou minhas buscas e libera {volta}. " + ("Abri a busca no aplicativo, é só clicar na música." if nome else "Suas playlists e as músicas do meu gosto ainda funcionam."))
+
+
 def api_spotify(metodo, caminho, corpo=None):
+    buscando = caminho.startswith("/search")
+    if buscando and busca_limitada():
+        raise BuscaLimitada("busca limitada")  # insistir só aumentaria a espera
+    try:
+        return pedir_ao_spotify(metodo, caminho, corpo)
+    except urllib.error.HTTPError as erro:
+        if erro.code == 429 and buscando:
+            espera = erro.headers.get("Retry-After") or ""
+            salvar_ajuste("busca_ate", time.time() + (int(espera) if espera.isdigit() else 60) + 1)
+            raise BuscaLimitada("busca limitada") from erro
+        raise
+
+
+def pedir_ao_spotify(metodo, caminho, corpo=None):
     pedido = urllib.request.Request(
         "https://api.spotify.com/v1" + caminho,
         data=None if corpo is None else json.dumps(corpo).encode(),
@@ -1146,8 +1181,7 @@ def tocar_spotify(nome, abertura="Tocando "):
         api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho),
                     {"uris": [faixas[0]["uri"]]})
     except Exception as erro:
-        print(f"Erro no Spotify: {erro}")
-        falar("Não consegui tocar no Spotify.")
+        falha_spotify(erro, nome)
 
 
 PLAYLIST = r"\b(?:play ?lists?|pl[ae]y ?listes?|pleilistes?)\b"
@@ -1236,8 +1270,7 @@ def tocar_playlist(nome, minha=False):
         falar(f"Tocando a playlist {titulo}")
         api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"context_uri": achada["uri"]})
     except Exception as erro:
-        print(f"Erro no Spotify: {erro}")
-        falar("Não consegui tocar no Spotify.")
+        falha_spotify(erro, nome)
 
 
 def estado_spotify():
@@ -1303,6 +1336,31 @@ RETOMAR = re.compile(EDUCADO + r"(?:"
 
 
 # ---------- O gosto musical do Jarvis ----------
+# Os endereços no Spotify, para não precisar buscar de novo
+FAIXAS_DO_GOSTO = {
+    "AmarElo | Emicida": "5p3LIyy38s0QQNoSTwbZXX", "Another One Bites the Dust | Queen": "1KPuohcXPmJYQfdyg9zKmR",
+    "Back in Black | AC/DC": "08mG3Y1vljYA6bvDt4Wqkj", "Boate Azul | Bruno & Marrone": "4Z20Nlp53CuArdsy0VbeTb",
+    "Conselho | Almir Guineto": "432lLXJbE89oUGD6CQU89x", "Céu Azul | Charlie Brown Jr": "3cqeso9qMA6HoISorEoFfk",
+    "Deixa a Vida Me Levar | Zeca Pagodinho": "7bdhM9AJqWAIHooF4sh3wW", "Do I Wanna Know | Arctic Monkeys": "5FVd6KXrgO9B3JPmC8OPst",
+    "Don't Stop Me Now | Queen": "0jDae6m8gNlaeKJ3HTsQ1k", "Enter Sandman | Metallica": "3DwQ7AH3xGD9h65ezslm6q",
+    "Evidências | Chitãozinho & Xororó": "1X95pCQG939KCbJL6yVQgw", "Glamurosa | MC Marcinho": "2UeJXZ4W2gQw94Jcm2BlQ9",
+    "Gostava Tanto de Você | Tim Maia": "6eDMElxeeKXs4DHTb0dGP0", "Hear Me Now | Alok": "39cmB3ZoTOLwOTq7tMNqKa",
+    "Highway to Hell | AC/DC": "2zYzyRzz6pRmhPzyfMEC8s", "Iron Man | Black Sabbath": "755bvJDSA3LNcNuFgBT9LK",
+    "Levels | Avicii": "6Xe9wT5xeZETPwtaP2ynUz", "Livin' On A Prayer | Bon Jovi": "7vwxFi1ZGjYLQBWrzhlvSE",
+    "Lose Yourself | Eminem": "1v7L65Lzy0j0vdpRjJewt1", "Maluco Beleza | Raul Seixas": "1qD6F4egXG4T8niy2nBi8U",
+    "Mas Que Nada | Jorge Ben Jor": "6U03Orwr5Dxt8jahLnQpYV", "Mulher de Fases | Raimundos": "624ra5mDiibqvFYDK4yhmo",
+    "Negro Drama | Racionais MC's": "3ytXzEJFeVydFfmUhHvti8", "O Show Tem Que Continuar | Fundo de Quintal": "1TDPhMmlFmHCwrCp5Z8lRy",
+    "One More Time | Daft Punk": "0DiWol3AO6WpXZgp0goxAV", "Paint It, Black | The Rolling Stones": "1Xdhp215nsdETJ17AtC7ve",
+    "Paranoid | Black Sabbath": "3Jnxngdff0lVu2rza1GVx6", "País Tropical | Jorge Ben Jor": "4877bJ149OUJZHTiU5Jg8P",
+    "Pense em Mim | Leandro & Leonardo": "6b5IOeNjaRN6Vg7Y6bT1EZ", "Rap da Felicidade | Cidinho & Doca": "5SM9jV7MTsXx4gKAxHhfuh",
+    "Rap das Armas | Cidinho & Doca": "5g4WnGa2m64BUW3tgYiAqt", "Shoot to Thrill | AC/DC": "0C80GCp0mMuBzLf3EAXqxv",
+    "Should I Stay or Should I Go | The Clash": "3v8PlUFGQQDBIk1J86waCo", "Sina | Djavan": "5gQeBRDlFEreoxtojHnzn1",
+    "Smoke on the Water | Deep Purple": "5MMnwYs0hIxkENRsbkWJ2G", "Sweet Child O' Mine | Guns N' Roses": "7snQQk1zcKl8gZ92AnueZW",
+    "T.N.T. | AC/DC": "7LRMbd3LEoV5wZJvXT1Lwb", "Tempo Perdido | Legião Urbana": "0pK7xotcYmRlwnJQUTwi17",
+    "Thunderstruck | AC/DC": "57bgtoPSgt236HzfBOd8kj", "Trem das Onze | Demônios da Garoa": "1WsXKsgHzaQKzCikD0LtQF",
+    "Vida Loka, Pt. 1 | Racionais MC's": "6m8AgjfI28ER6odzMxmHtR", "Welcome to the Jungle | Guns N' Roses": "0G21yYKMZoHa30cYVi1iA8",
+    "Whole Lotta Love | Led Zeppelin": "0hCB0YR03f6AmQaHbwWDe8", "You Shook Me All Night Long | AC/DC": "2SiXAy7TuUkycRVbbWDEpo",
+}
 GOSTO = {
     "rock": ("Céu Azul | Charlie Brown Jr", "Tempo Perdido | Legião Urbana", "Maluco Beleza | Raul Seixas", "Mulher de Fases | Raimundos",
              "Back in Black | AC/DC", "Thunderstruck | AC/DC", "Highway to Hell | AC/DC", "Shoot to Thrill | AC/DC",
@@ -1368,7 +1426,7 @@ def tocar_do_gosto(lista, abertura):
         tocar_spotify(lista[0].replace(" | ", " "), abertura)
         return
     guardados = ler_ajustes().get("faixas", {})
-    guardados = guardados if isinstance(guardados, dict) else {}
+    guardados = {**{nome: "spotify:track:" + codigo for nome, codigo in FAIXAS_DO_GOSTO.items()}, **(guardados if isinstance(guardados, dict) else {})}
 
     def achar(nome):
         if nome not in guardados:
@@ -1400,8 +1458,7 @@ def tocar_do_gosto(lista, abertura):
         falar(f"{abertura}{musica}, de {artista}")
         api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"uris": [uri for _, uri in achadas]})
     except Exception as erro:
-        print(f"Erro no Spotify: {erro}")
-        falar("Não consegui tocar no Spotify.")
+        falha_spotify(erro, "")
 
 
 # ---------- Mais do Spotify: fila, artista, álbum, o que está tocando ----------
@@ -1434,13 +1491,29 @@ def achar_faixa(nome):
         titulo, artista = re.sub(r"(?i)\bpt\b\.?", "parte", titulo), item["artists"][0]["name"]
         return max(0.9 * parecidos(nome, artista), *(parecidos(pedido, texto) for pedido in (nome, re.sub(r"\b(?:do|da|de|dos|das)\b", "", nome)) for texto in (titulo, f"{titulo} {artista}", f"{artista} {titulo}")))
 
+    guardadas = ler_ajustes().get("buscas", {})
+    guardadas = guardadas if isinstance(guardadas, dict) else {}
+    chave = sem_enfeite(nome)
+    if chave in guardadas:
+        titulo, artista, uri = guardadas[chave]
+        return [{"name": titulo, "artists": [{"name": artista}], "uri": uri}]
+    if busca_limitada():  # sem poder buscar, ainda dá para tocar o que ele já conhece
+        for dito, codigo in FAIXAS_DO_GOSTO.items():
+            titulo, artista = dito.split(" | ")
+            if max(parecidos(nome, titulo), parecidos(nome, f"{titulo} {artista}"), parecidos(re.sub(r"\b(?:do|da|de)\b", "", nome), f"{titulo} {artista}")) >= 0.85:
+                return [{"name": titulo, "artists": [{"name": artista}], "uri": "spotify:track:" + codigo}]
     faixas = buscar_no_spotify("track", nome, 5)
     if not faixas:
         return []
     nome = re.sub(r"\bpt\b\.?", "parte", nome)
     notas = [nota(item) - 0.03 * posicao for posicao, item in enumerate(faixas)]
     melhor = max(range(len(faixas)), key=notas.__getitem__)
-    return [faixas[melhor] if notas[melhor] >= max(0.6, notas[0] + 0.2) else faixas[0]]
+    achadas = [faixas[melhor] if notas[melhor] >= max(0.6, notas[0] + 0.2) else faixas[0]]
+    if nota(achadas[0]) >= 0.6:  # só guarda quando é mesmo o que foi pedido
+        melhor = achadas[0]
+        guardadas.pop(chave, None)
+        salvar_ajuste("buscas", dict(list({**guardadas, chave: (melhor["name"], melhor["artists"][0]["name"], melhor["uri"])}.items())[-300:]))
+    return achadas
 
 
 MOMENTOS = r"(?:treino|treinar|academia|festa|churrasco|balada|dormir|estudar|estudo|relaxar|relax|jogar|jogo|viagem|carro|trabalho|trabalhar|natal|ano novo|praia|amor|dor de cotovelo|sofrência|anos? \d+|\d+)"
@@ -1495,8 +1568,7 @@ def mais_do_spotify(comando):
         else:
             tocar_artista_ou_album("album" if album else "artist", (album or artista)["nome"])
     except Exception as erro:
-        print(f"Erro no Spotify: {erro}")
-        falar("Não consegui fazer isso no Spotify.")
+        falha_spotify(erro, (fila["a"] or fila["b"]) if fila else (album or artista)["nome"] if album or artista else "", "Não consegui fazer isso no Spotify.")
     return True
 
 
@@ -2180,9 +2252,72 @@ def tocar_alarme():
     return True
 
 
+# ---------- Avisos que se repetem de tempos em tempos ----------
+_TEMPO = r"(?:(?P<n>\d+|uma?|duas|dois|três|quatro|cinco|dez|quinze|vinte|trinta|quarenta|meia)[ -]?)?(?P<u>horas?|minutos?|min|h)(?P<meia> e meia)?"
+A_CADA = re.compile(r"\b(?:a |em )?cada " + _TEMPO.replace("(?P<", "(?P<a") + r"\b|\bde hora em hora\b|\bde meia em meia hora\b")
+PEDIDO_DE_AVISO = re.compile(r"(?:(?:por favor|você|pode|quero|eu|que|jarvis) )*(?:me |mim )?(?:lembr|avis|mand|fal)\w*(?: me)?(?: (?:de|pra|para|que|a|eu)\b)*\s*(?P<texto>.*)")
+PARAR_AVISO = re.compile(r"(?:(?:por favor|pode|jarvis) )*(?:(?:par|deix)\w* de (?:me )?(?:lembrar|avisar|mandar)(?: eu)?|(?:cancel|tir|desativ|apag|par)\w* (?:com )?(?:o|a|os|as)? ?(?:avisos?|lembretes?) (?:repetidos?|que se repetem?|de tempo em tempo|a cada .+?))(?: (?:de|da|do|pra|para|que|a|eu)\b)*\s*(?P<texto>.*)")
+_QUANTOS = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "quatro": 4, "cinco": 5, "dez": 10, "quinze": 15, "vinte": 20, "trinta": 30, "quarenta": 40, "meia": 0.5}
+
+
+def comando_de_intervalo(comando):
+    """"Me lembra de beber água a cada hora". Devolve False se não for com ele."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    avisos = ler_ajustes().get("a_cada", [])
+    if avisos and (achado := PARAR_AVISO.fullmatch(comando)):
+        palavras = set(re.findall(r"\w{4,}", achado["texto"]))
+        ficam = [item for item in avisos if palavras and not palavras & set(re.findall(r"\w{4,}", item["texto"].lower()))]
+        if len(ficam) == len(avisos):
+            return False
+        salvar_ajuste("a_cada", ficam)
+        falar("Pronto, não aviso mais.", pessoal=True)
+        return True
+    tempo = A_CADA.search(comando)
+    texto = " ".join((comando[:tempo.start()] + " " + comando[tempo.end():]).split()).strip(" ,") if tempo else ""
+    pedido = PEDIDO_DE_AVISO.match(texto)
+    if not pedido:
+        return False
+    if "de hora em hora" in tempo[0]:
+        minutos = 60
+    elif "meia em meia" in tempo[0]:
+        minutos = 30
+    else:
+        valor = _QUANTOS.get(tempo["an"]) or float(tempo["an"] or 1)
+        minutos = (valor + (0.5 if tempo["ameia"] else 0)) * (60 if tempo["au"].startswith("h") else 1)
+    texto = pedido["texto"].strip(" .,") or "hora de dar uma pausa"
+    if not 5 <= minutos <= 1440:
+        falar("Esse aviso pode ser de 5 minutos até 24 horas.")
+        return True
+    minutos = round(minutos)
+    salvar_ajuste("a_cada", [item for item in avisos if item["texto"] != texto][-9:] + [{"texto": texto, "minutos": minutos, "quando": time.time() + minutos * 60}])
+    falar(f"Certo. Aviso a cada {dizer_duracao(minutos * 60)}: {texto}. Para tirar, diga: para de me lembrar de {texto}." if pedido["texto"].strip(" .,") else f"Certo. Aviso a cada {dizer_duracao(minutos * 60)} para dar uma pausa. Para tirar, diga: para de me avisar da pausa.", pessoal=True)
+    return True
+
+
+def avisar_a_cada():
+    """Só fala com o Jarvis aberto; o que venceu com ele fechado recomeça a contar, sem avisar atrasado."""
+    avisos = ler_ajustes().get("a_cada", [])
+    agora = time.time()
+    vencidos = [item for item in avisos if item["quando"] <= agora]
+    if not vencidos:
+        return
+    salvar_ajuste("a_cada", [{**item, "quando": agora + item["minutos"] * 60} if item in vencidos else item for item in avisos])
+    for item in vencidos:
+        if agora - item["quando"] < 120:
+            mostrar_barra("lembrete", {"texto": item["texto"][:1].upper() + item["texto"][1:], "quando": agora})
+            falar(f"{com_tratamento('Senhor')}, {item['texto']}", na_barra=False, tom="alerta", pessoal=True)
+            mostrar_barra("fim")
+
+
+proximo_olhar = 0
+
+
 def avisar_lembretes():
     """Chamada o tempo todo: avisa o que já passou da hora, até o que venceu com o Jarvis fechado."""
-    global alarme_tocando
+    global alarme_tocando, proximo_olhar
+    if time.time() >= proximo_olhar and not alarme_tocando:
+        proximo_olhar = time.time() + 5
+        avisar_a_cada()
     lembretes = ler_lembretes()
     vencidos = [item for item in lembretes if item["quando"] <= time.time()]
     if not vencidos:
@@ -2244,7 +2379,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "maximiza o Opera  ·  troca de janela  ·  abre meus downloads  ·  nova aba  ·  fecha a aba  ·  digita (texto)  ·  testa a internet",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
-         "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
+         "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes  ·  me lembra de beber água a cada hora  ·  esvazia a lixeira", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
          "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
          "olha a minha tela e diagnostica o erro  ·  por que o (jogo) fechou",
          "meus e-mails  ·  lê o e-mail do (nome)  ·  marca todos os e-mails como lidos",
@@ -3168,6 +3303,20 @@ def alarme_antes_de(quando=0):
     return f" Atenção: o alarme das {datetime.datetime.fromtimestamp(min(alarmes)):%H:%M} não vai tocar." if alarmes else ""
 
 
+LIXEIRA = re.compile(r"(?:(?:por favor|você|pode|eu|quero|que|jarvis) )*(?:esvazi|limp)\w* (?:a )?(?:minha )?lixeira(?: (?:do (?:pc|computador|windows)|pra mim|para mim|por favor|aí))*")
+
+
+def itens_na_lixeira():
+    class Info(ctypes.Structure):
+        _fields_ = [("tamanho", ctypes.c_ulong), ("bytes", ctypes.c_longlong), ("itens", ctypes.c_longlong)]
+    info = Info(ctypes.sizeof(Info))
+    return info.itens if ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(info)) == 0 else None
+
+
+def esvaziar_lixeira():
+    return ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 7) == 0  # a pessoa já confirmou falando
+
+
 def comando_do_computador(comando):
     """Fechar, minimizar, print, bloquear e desligar. Devolve False se não for com ele."""
     global esperando_sim, desligamento
@@ -3177,6 +3326,9 @@ def comando_do_computador(comando):
         acao, quando, _ = esperava
         if acao == "forçar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             forcar_fechamento(*quando)
+            return True
+        if acao == "esvaziar a lixeira" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            falar("Pronto, lixeira vazia." if esvaziar_lixeira() else "O Windows não deixou esvaziar a lixeira.")
             return True
         if acao == "marcar os e-mails" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             marcar_como_lidos(quando)
@@ -3198,6 +3350,14 @@ def comando_do_computador(comando):
         return True
     if re.search(PERGUNTA, comando) or re.search(ANOTAR, comando):
         return False
+    if LIXEIRA.fullmatch(comando):
+        itens = itens_na_lixeira()
+        if not itens:
+            falar("A lixeira já está vazia." if itens == 0 else "Não consegui ver a lixeira.")
+            return True
+        falar(f"Posso apagar de vez {'o item' if itens == 1 else f'os {itens} itens'} da lixeira? Não dá para recuperar depois.")
+        esperando_sim = "esvaziar a lixeira", None, time.time() + 30
+        return True
     if forcar := FORCAR.fullmatch(comando):
         nome = nome_do_programa(forcar["a"] or forcar["b"] or forcar["c"] or forcar["d"])
         certo, caminho = achar_para_forcar(nome)
@@ -4722,7 +4882,7 @@ def executar_um(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (mais_do_spotify(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (mais_do_spotify(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
