@@ -1,6 +1,7 @@
-# Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py no GitHub e abre o Jarvis.
+# Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py e do pesquisa.py no GitHub e abre o Jarvis.
 # Gerar: py -3.12 -m PyInstaller --onefile --noconsole --icon jarvis.ico --name Jarvis iniciar_jarvis.py
 
+import concurrent.futures
 import ctypes
 import os
 import shutil
@@ -11,35 +12,37 @@ import time
 import urllib.request
 import winreg
 
-URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/main/jarvis.py"
+URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/main/"
+ARQUIVOS = ("pesquisa.py", "jarvis.py")  # o programa e o serviço de pesquisa
 PASTA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 JARVIS = os.path.join(PASTA, "jarvis.py")
 
 
-def ler_local():
-    if not os.path.exists(JARVIS):
+def ler_local(caminho):
+    if not os.path.exists(caminho):
         return b""
-    with open(JARVIS, "rb") as arquivo:
+    with open(caminho, "rb") as arquivo:
         return arquivo.read()
 
 
-def atualizar():
+def atualizar(nome):
+    caminho = os.path.join(PASTA, nome)
     try:
-        with urllib.request.urlopen(URL, timeout=10) as resposta:
+        with urllib.request.urlopen(URL + nome, timeout=10) as resposta:
             novo = resposta.read()
-        atual = ler_local()
+        atual = ler_local(caminho)
         if novo.replace(b"\r\n", b"\n") == atual.replace(b"\r\n", b"\n"):
-            print("Jarvis ja esta atualizado.")
+            print(f"{nome} ja esta atualizado.")
             return
         if not novo.strip():
             raise ValueError("arquivo vazio")
-        compile(novo, "jarvis.py", "exec")  # não troca por um arquivo quebrado
+        compile(novo, nome, "exec")  # não troca por um arquivo quebrado
         if atual:
-            shutil.copy2(JARVIS, JARVIS + ".bak")
-        with open(JARVIS + ".novo", "wb") as arquivo:
+            shutil.copy2(caminho, caminho + ".bak")
+        with open(caminho + ".novo", "wb") as arquivo:
             arquivo.write(novo)
-        os.replace(JARVIS + ".novo", JARVIS)
-        print("Jarvis atualizado!")
+        os.replace(caminho + ".novo", caminho)
+        print(f"{nome} atualizado!")
     except Exception as erro:
         print(f"Nao foi possivel atualizar ({erro}). Usando a versao atual.")
 
@@ -63,7 +66,8 @@ def achar_python():
 
 
 def main():
-    atualizar()
+    with concurrent.futures.ThreadPoolExecutor() as grupo:  # ao mesmo tempo, para abrir rápido
+        list(grupo.map(atualizar, ARQUIVOS))
     if not os.path.exists(JARVIS):
         avisar("Não encontrei o jarvis.py e não consegui baixá-lo. Verifique a internet e abra de novo.")
         return

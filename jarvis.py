@@ -13,7 +13,9 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,10 +32,13 @@ from email.header import decode_header, make_header
 from email.utils import parseaddr
 
 try:
+    import pywintypes
     import speech_recognition as sr
     import win32api
     import win32con
+    import win32cred
     import win32gui
+    import win32job
 except ImportError as erro:
     print(f"Falta instalar uma biblioteca: {erro.name}")
     print("Rode: py -3.12 -m pip install SpeechRecognition PyAudio pywin32")
@@ -112,8 +117,9 @@ def mostrar_barra(estado, dados=None):
     """Mostra algo na barra do topo da tela. A janela troca esta função ao abrir."""
 
 
-def falar(texto, na_barra=True):
-    print(f"JARVIS: {texto}")
+def falar(texto, na_barra=True, escrever=True):
+    if escrever:
+        print(f"JARVIS: {texto}")
     if na_barra:
         mostrar_barra("fala", texto)
     if not falar_neural(texto):
@@ -645,7 +651,8 @@ def mudar_volume(comando):
     falar("Volume ajustado.")
 
 
-AJUDA = ("que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
+AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "parar a pesquisa  ·  histórico de pesquisas",
+         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
 
@@ -683,6 +690,240 @@ def falar_noticias(comando):
         falar(noticia["titulo"], na_barra=False)
 
 
+# ---------- Pesquisa na internet ----------
+ARQUIVO_PESQUISA = os.path.join(PASTA, "pesquisa.py")      # o serviço, em outro processo
+ARQUIVO_HISTORICO = os.path.join(PASTA, "pesquisas.json")  # só neste computador
+CREDENCIAIS = ("Jarvis/Gemini", "Jarvis/Tavily")           # no Gerenciador de Credenciais do Windows
+pesquisador = None  # criado ao abrir a janela
+PERGUNTA = (r"^(?:e |mas |então )?(?:quem|qual|quais|quant[oa]s?|quando|onde|aonde|por ?qu[eê]|como|(?:d?[oe] |com |em |para |pra )?"
+            r"qu[eê]|(?:me )?(?:explica|explique|diga|diz|fala|conta)|compar[ae]|resum[ae]|é verdade|existe|"
+            r"você sabe (?:quem|qual|quais|quando|onde|como|se|por)|descubra|descobre|verifi(?:ca|que))\b")
+# Perguntas que o próprio Jarvis responde, sem internet
+DO_JARVIS = (r"\bque horas (?:são|é)?(?: agora| aí| por favor)*$|\bque dia\b.*\bhoje\b|\bhoje é que dia\b|\bdata de hoje\b|"
+             r"\bmeus?\b|\bminhas?\b|\blembretes?\b|\btarefas?\b|\bnotícias?\b|\bmanchetes?\b|\be-?mails?$|"
+             r"\bo que você (?:sabe|pode|consegue)\b|\bo (?:volume|som)$|\bhistórico\b|" + PEDIDO_CLIMA)
+MUDA_RAPIDO = (r"\b(?:hoje|agora|atual|atualmente|últim[oa]s?|preço|custa|cotação|dólar|euro|bitcoin|placar|jogos?|resultado|"
+               r"notícias?|aconteceu|acontecendo|ontem|amanhã|semana)\b")
+DEPENDE = r"\b(?:ele|ela|eles|elas|dele|dela|deles|delas|isso|isto|esse|essa|esses|essas|nele|nela|lá)\b|^(?:e|mas|então) "
+
+
+def tem_chave():
+    try:
+        win32cred.CredRead(CREDENCIAIS[0], win32cred.CRED_TYPE_GENERIC)
+        return True
+    except pywintypes.error:
+        return False
+
+
+def ler_historico():
+    try:
+        with open(ARQUIVO_HISTORICO, encoding="utf-8") as arquivo:
+            dados = json.load(arquivo)
+        return [item for item in dados if isinstance(item, dict) and {"quando", "pergunta", "texto", "resumo"} <= set(item)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def salvar_historico(lista):
+    with open(ARQUIVO_HISTORICO + ".novo", "w", encoding="utf-8") as arquivo:
+        json.dump(lista[-50:], arquivo, ensure_ascii=False, indent=1)
+    os.replace(ARQUIVO_HISTORICO + ".novo", ARQUIVO_HISTORICO)
+
+
+class Pesquisador:
+    """Cuida do processo de pesquisa: um por vez, que pode ser interrompido e não deixa nada na memória."""
+    LIMITE = 130  # segundos; o serviço para sozinho antes disso
+
+    def __init__(self, janela):
+        self.janela = janela
+        self.trava = threading.Lock()
+        self.numero = 0         # cada pesquisa tem um número; resposta de número antigo é ignorada
+        self.etapa = None       # o que está fazendo agora, ou None se parado
+        self.trabalho = None
+        self.prontas = queue.Queue()  # respostas esperando para serem faladas
+        self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
+
+    def configurada(self):
+        return os.path.exists(ARQUIVO_PESQUISA) and tem_chave()
+
+    def perguntar(self, pergunta, de_novo=False):
+        self.parar()
+        guardada = None if de_novo else self.no_cache(pergunta)
+        if guardada:
+            self.entregar({**guardada, "cache": True})
+            return
+        contexto = [{"pergunta": item["pergunta"], "resposta": item["texto"]} for item in self.sessao
+                    if time.time() - item["quando"] < 1800][-4:]
+        with self.trava:
+            self.numero += 1
+            numero, self.etapa = self.numero, "Pensando..."
+        threading.Thread(target=self.rodar, args=(numero, pergunta, contexto), daemon=True).start()
+
+    @staticmethod
+    def normal(pergunta):
+        return " ".join(re.findall(r"\w+", pergunta.lower()))
+
+    def no_cache(self, pergunta):
+        """Reaproveita uma resposta recente, se a pergunta se entende sozinha."""
+        if re.search(DEPENDE, pergunta) or len(pergunta.split()) < 3:
+            return None
+        validade = 600 if re.search(MUDA_RAPIDO, pergunta) else 86400
+        for item in reversed(ler_historico()):
+            if self.normal(item["pergunta"]) == self.normal(pergunta):
+                return item if 0 <= time.time() - item["quando"] < validade else None
+        return None
+
+    def parar(self):
+        """Interrompe na hora: fecha o processo e o navegador que ele tiver aberto."""
+        with self.trava:
+            ativa, trabalho = self.etapa is not None, self.trabalho
+            self.numero += 1
+            self.etapa = self.trabalho = None
+            if trabalho:
+                try:
+                    win32job.TerminateJobObject(trabalho, 1)
+                except pywintypes.error:
+                    pass
+        return ativa
+
+    def conversar(self, pedido, numero=None):
+        """Roda o serviço e devolve cada recado dele. O Windows encerra tudo junto se o Jarvis fechar."""
+        trabalho = win32job.CreateJobObject(None, "")
+        limites = win32job.QueryInformationJobObject(trabalho, win32job.JobObjectExtendedLimitInformation)
+        limites["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(trabalho, win32job.JobObjectExtendedLimitInformation, limites)
+        pasta = tempfile.mkdtemp(prefix="jarvis_pesquisa_")  # tudo que for temporário fica aqui e some no fim
+        processo = subprocess.Popen([sys.executable, ARQUIVO_PESQUISA], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, encoding="utf-8", cwd=PASTA,
+                                    creationflags=subprocess.CREATE_NO_WINDOW,
+                                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TEMP": pasta, "TMP": pasta})
+        fim = threading.Timer(self.LIMITE, processo.kill)
+        fim.daemon = True
+        fim.start()
+        try:
+            # Entra no grupo antes de receber a pergunta, ou seja, antes de abrir qualquer navegador
+            win32job.AssignProcessToJobObject(trabalho, int(processo._handle))
+            with self.trava:
+                if numero is not None:
+                    if numero != self.numero:
+                        return
+                    self.trabalho = trabalho
+            processo.stdin.write(json.dumps(pedido) + "\n")
+            processo.stdin.close()
+            for linha in processo.stdout:
+                try:
+                    yield json.loads(linha)
+                except ValueError:
+                    continue
+            usado = win32job.QueryInformationJobObject(trabalho, win32job.JobObjectExtendedLimitInformation)
+            yield {"tipo": "medida", "mb": round(usado["PeakJobMemoryUsed"] / 2 ** 20)}
+        finally:
+            fim.cancel()
+            processo.kill()
+            processo.wait()
+            processo.stdout.close()
+            try:
+                win32job.TerminateJobObject(trabalho, 1)  # nada sobrevive à pesquisa
+            except pywintypes.error:
+                pass
+            for _ in range(15):  # o Windows demora um pouco para soltar os arquivos do navegador
+                shutil.rmtree(pasta, ignore_errors=True)
+                if not os.path.exists(pasta):
+                    break
+                time.sleep(0.2)
+
+    def rodar(self, numero, pergunta, contexto):
+        comeco, resposta, erro, mb = time.time(), None, None, 0
+        try:
+            for recado in self.conversar({"pergunta": pergunta, "historico": contexto}, numero):
+                if numero != self.numero:
+                    return
+                if recado["tipo"] == "etapa":
+                    self.etapa = recado["texto"]
+                    mostrar_barra("pensando", recado["texto"])
+                elif recado["tipo"] == "aviso":
+                    print(recado["texto"])
+                elif recado["tipo"] == "resposta":
+                    resposta = recado
+                elif recado["tipo"] == "erro":
+                    erro = recado["texto"]
+                elif recado["tipo"] == "medida":
+                    mb = recado["mb"]
+        except (OSError, pywintypes.error) as falha:
+            erro = f"Não consegui iniciar a pesquisa ({type(falha).__name__})."
+        with self.trava:
+            if numero != self.numero:
+                return
+            self.etapa = self.trabalho = None
+        if not resposta:
+            self.prontas.put({"erro": erro or "A pesquisa foi encerrada sem resposta. Tente de novo."})
+            return
+        item = {"quando": time.time(), "pergunta": pergunta, "segundos": round(time.time() - comeco), "mb": mb,
+                **{campo: resposta.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis", "pesquisou")}}
+        with TRAVA:
+            try:
+                salvar_historico(ler_historico() + [item])
+            except OSError:
+                print("(Não consegui guardar esta pesquisa no histórico.)")
+        self.entregar(item)
+
+    def entregar(self, item):
+        self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-4:]
+        self.prontas.put(item)
+
+    def falar_prontas(self):
+        """Chamada pelo ciclo de voz, para duas falas nunca se misturarem."""
+        while not self.prontas.empty():
+            item = self.prontas.get()
+            if "erro" in item:
+                falar(item["erro"])
+            else:
+                self.janela.fila_tela.put({"pesquisa": item})
+                mostrar_barra("pesquisa", item)
+                falar(item["resumo"][:350], na_barra=False, escrever=False)
+            mostrar_barra("fim")
+
+
+def falar_historico():
+    lista = ler_historico()
+    if not lista:
+        falar("Você ainda não fez pesquisas.")
+        return
+    pesquisador.janela.fila_tela.put({"historico": lista[-12:][::-1]})
+    falar("Estas são as últimas pesquisas. Clique em uma para rever.")
+
+
+def comando_de_pesquisa(comando):
+    """Trata os pedidos ligados à pesquisa. Devolve False se não for com ela."""
+    if not pesquisador:
+        return False
+    if re.search(r"\bconfigur\w+ (?:a )?(?:pesquisa|ia|inteligência)\b", comando):
+        pesquisador.janela.fila_tela.put({"abrir": "configurar"})
+        falar("Abri a configuração da pesquisa.")
+    elif (re.search(r"\b(?:par[ae]r?|cancel\w+|interromp\w+) (?:a |essa |esta )?pesquisa\b", comando)
+          or (pesquisador.etapa and re.fullmatch(r"par[ae]r?|cancel(?:a|ar|e)|interromp\w+|deixa(?: pra lá)?", comando))):
+        falar("Pesquisa interrompida." if pesquisador.parar() else "Nenhuma pesquisa em andamento.")
+    elif re.search(r"\b(?:apag|limp)\w+ (?:o )?histórico\b", comando):
+        with TRAVA:
+            salvar_historico([])
+        pesquisador.sessao = []
+        falar("Histórico de pesquisas apagado.")
+    elif re.search(r"\bhistórico(?: de pesquisas?)?$|\b(?:minhas|últimas) pesquisas\b", comando):
+        falar_historico()
+    elif not pesquisador.configurada():
+        return False
+    elif re.search(r"^(?:pesquis[ae]r?|busca|procur[ae]) (?:de novo|novamente|outra vez)$", comando):
+        if pesquisador.sessao:
+            pesquisador.perguntar(pesquisador.sessao[-1]["pergunta"], de_novo=True)
+        else:
+            falar("Ainda não pesquisei nada nesta conversa.")
+    elif re.search(PERGUNTA, comando) and not re.search(DO_JARVIS, comando):
+        pesquisador.perguntar(comando)
+    else:
+        return False
+    return True
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -698,7 +939,9 @@ def executar(comando):
     lembrar = None if respondendo else re.match(LEMBRAR, comando)
     cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
 
-    if lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
+    if not respondendo and comando_de_pesquisa(comando):
+        pass
+    elif lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
         criar_lembrete(lembrar)
     elif cancelar:
         cancelar_lembretes("todos" in comando or cancelar[1].endswith("s"), cancelar[1])
@@ -746,6 +989,10 @@ def executar(comando):
             webbrowser.open(f"https://www.youtube.com/results?search_query={termo}")
     elif pesquisa:
         termo = pesquisa.group(1)
+        if pesquisador and pesquisador.configurada() and not re.search(r"\bno (?:google|navegador)$", termo):
+            pesquisador.perguntar(comando)
+            return True
+        termo = re.sub(r" no (?:google|navegador)$", "", termo)
         falar(f"Pesquisando {termo}")
         webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote_plus(termo))
     elif re.search(r"\btarefas?\b|\bmeu dia\b", comando):
@@ -778,17 +1025,21 @@ def executar(comando):
     elif "calculadora" in comando:
         falar("Abrindo a calculadora")
         os.startfile("calc.exe")
-    elif "hora" in comando:
+    elif re.search(r"\bhoras?\b", comando):
         mostrar_barra("hora")
         falar(datetime.datetime.now().strftime("Agora são %H:%M"), na_barra=False)
-    elif "data" in comando or "que dia" in comando:
+    elif re.search(r"\bdata\b|\bque dia\b", comando):
         mostrar_barra("hora")
         falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
     elif re.search(r"\b(sair|desligar|encerrar|tchau)\b", comando):
         falar("Até logo, senhor.")
         return False
+    elif pesquisador and pesquisador.configurada():
+        pesquisador.perguntar(comando)
     else:
         falar("Ainda não sei fazer isso.")
+        if pesquisador and re.search(PERGUNTA, comando):
+            print('(Para eu pesquisar e responder perguntas, diga "configurar pesquisa".)')
     return True
 
 
@@ -929,6 +1180,10 @@ class Bandeja:
 DIAS = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
 
 
+def dominio(endereco):
+    return re.sub(r"^www\.", "", urllib.parse.urlsplit(endereco).hostname or "")
+
+
 def encurtar(tela, texto, fonte, largura, linhas=1):
     """Corta o texto com reticências até caber no número de linhas."""
     medida = tela.create_text(0, 0, text=texto, font=fonte, anchor="nw", width=0 if linhas == 1 else largura)
@@ -984,8 +1239,8 @@ def caixa_redonda(tela, x1, y1, x2, y2, raio, **opcoes):
 
 class Barra:
     """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
-    LARGURA, ALTURA = 520, 220
-    CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda")  # os outros estados são uma linha de texto
+    LARGURA, ALTURA = 520, 270
+    CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda", "pesquisa")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"
 
@@ -1021,7 +1276,7 @@ class Barra:
 
     def mostrar(self, estado, dados=None):
         if estado == "fim":  # o Jarvis terminou: os cartões ficam mais tempo para dar para ler
-            self.some_em = time.time() + ({"lembrete": 30, "ajuda": 15}.get(self.estado, 6)
+            self.some_em = time.time() + ({"lembrete": 30, "ajuda": 15, "pesquisa": 12}.get(self.estado, 6)
                                           if self.estado in self.CARTOES else 1.5)
             return
         self.estado, self.dados, self.some_em = estado, dados, None
@@ -1032,6 +1287,10 @@ class Barra:
             self.alvo = (300, 84)
         elif estado == "lembrete":
             self.alvo = (400, 84)
+        elif estado == "pesquisa":
+            medida = self.tela.create_text(0, 0, text=self.resumo(), font=("Segoe UI", 11), width=430, anchor="nw")
+            self.alvo = (480, self.tela.bbox(medida)[3] + 74)
+            self.tela.delete(medida)
         elif estado == "ajuda":
             self.alvo = (440, 46 + 23 * len(AJUDA))
         elif estado == "tarefas":
@@ -1155,6 +1414,20 @@ class Barra:
         self.tela.create_text(x1 + 84, 52, text=encurtar(self.tela, self.dados["texto"], ("Segoe UI", 14, "bold"), x2 - x1 - 108),
                               anchor="w", fill=TEXTO, font=("Segoe UI", 14, "bold"))
 
+    def resumo(self):
+        texto = self.dados["resumo"]
+        return texto if len(texto) <= 330 else texto[:327] + "..."
+
+    def pintar_pesquisa(self, x1, x2, altura):
+        fontes = self.dados["fontes"] or []
+        self.reator(x1 + 26, 23, 9)
+        self.tela.create_text(x1 + 44, 23, text="PESQUISA" if self.dados["pesquisou"] else "RESPOSTA", anchor="w", fill=AZUL,
+                              font=("Segoe UI", 9, "bold"))
+        self.tela.create_text(x1 + 26, 42, text=self.resumo(), anchor="nw", fill=TEXTO, font=("Segoe UI", 11), width=430)
+        sites = "  ·  ".join(dict.fromkeys(dominio(item["link"]) for item in fontes)) or "Sem fontes: resposta da própria IA"
+        self.tela.create_text(x1 + 26, altura - 18, text=encurtar(self.tela, sites, ("Segoe UI", 9), 420), anchor="w",
+                              fill=APAGADO, font=("Segoe UI", 9))
+
     def pintar_ajuda(self, x1, x2, altura):
         self.reator(x1 + 26, 20, 8)
         self.tela.create_text(x1 + 44, 20, text='DIGA "JARVIS" E...', anchor="w", fill=AZUL, font=("Segoe UI", 10, "bold"))
@@ -1220,7 +1493,8 @@ class Janela:
     LATERAL = 270     # largura do painel da esquerda
     MAXIMO = 1120     # em telas grandes o conteúdo fica centralizado, sem esticar
     ATALHOS = (("Clima", "previsão do tempo"), ("Notícias", "notícias"), ("Tarefas", "minhas tarefas"),
-               ("Pausar", "pausa"), ("Continuar", "continua"), ("Próxima", "próxima música"), ("Ajuda", "ajuda"))
+               ("Pausar", "pausa"), ("Continuar", "continua"), ("Próxima", "próxima música"),
+               ("Pesquisas", "histórico"), ("Ajuda", "ajuda"))
 
     def __init__(self):
         self.fila_tela = queue.Queue()      # o que vai aparecer na janela
@@ -1254,10 +1528,14 @@ class Janela:
         self.ponto = tk.Canvas(cabecalho, width=10, height=10, bg=FUNDO, highlightthickness=0)
         self.ponto.pack(side="left", padx=(14, 6), pady=(4, 0))
         self.luz = self.ponto.create_oval(1, 1, 9, 9, fill=APAGADO, outline="")
-        self.status = tk.Label(cabecalho, text="Iniciando...", font=("Segoe UI", 10), fg=APAGADO, bg=FUNDO)
+        self.status = tk.Label(cabecalho, text="Iniciando...", anchor="w", font=("Segoe UI", 10), fg=APAGADO, bg=FUNDO)
+        # Empacotado por último: em janela estreita quem encolhe é o texto, não os botões
         self.status.pack(side="left", pady=(4, 0))
         self.botao_mic = Botao(cabecalho, "Microfone ligado", self.alternar_microfone)
-        self.botao_mic.pack(side="right")
+        self.botao_mic.pack(side="right", before=self.status)
+        self.botao_parar = Botao(cabecalho, "Parar pesquisa", lambda: self.enviar("parar a pesquisa"), letra="#ffb4a8")
+        self.parando = False                # se o botão de parar está na tela
+        self.links = {}                     # item desenhado na conversa -> o que o clique faz
 
         self.painel = tk.Canvas(self.corpo, width=self.LATERAL, bg=FUNDO, highlightthickness=0)
         self.direita = tk.Frame(self.corpo, bg=FUNDO)
@@ -1281,12 +1559,29 @@ class Janela:
 
         atalhos = tk.Frame(self.direita, bg=FUNDO)
         atalhos.pack(side="bottom", fill="x", pady=10)
-        for texto, comando in self.ATALHOS:
-            Botao(atalhos, texto, lambda comando=comando: self.pedir(comando), altura=30).pack(side="left", padx=(0, 6))
+        botoes = [Botao(atalhos, texto, lambda comando=comando: self.pedir(comando), altura=30)
+                  for texto, comando in self.ATALHOS]
+
+        def arrumar_atalhos(evento):
+            """Os botões que não cabem descem para a linha de baixo."""
+            x = y = 0
+            for botao in botoes:
+                largura = int(botao["width"])
+                if x and x + largura > evento.width:
+                    x, y = 0, y + 36
+                botao.place(x=x, y=y)
+                x += largura + 6
+            if int(atalhos["height"]) != y + 30:
+                atalhos.config(height=y + 30)
+        atalhos.config(height=30)
+        atalhos.bind("<Configure>", arrumar_atalhos)
 
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
         self.conversa.pack(fill="both", expand=True)
         self.conversa.bind("<Configure>", lambda evento: self.desenhar_conversa())
+        self.conversa.bind("<Button-1>", self.clicou_conversa)
+        self.conversa.tag_bind("link", "<Enter>", lambda evento: self.conversa.config(cursor="hand2"))
+        self.conversa.tag_bind("link", "<Leave>", lambda evento: self.conversa.config(cursor=""))
         self.raiz.bind("<MouseWheel>", lambda evento: self.conversa.yview_scroll(-evento.delta // 60, "units"))
         self.entrada.focus_set()
 
@@ -1399,6 +1694,13 @@ class Janela:
             if item is None:
                 self.raiz.destroy()
                 return
+            if isinstance(item, dict):
+                if "abrir" in item:
+                    self.configurar()
+                else:
+                    self.mensagens.append(next(iter(item.items())))
+                    self.conversa_velha = True
+                continue
             if isinstance(item, tuple):
                 if len(item) == 1:
                     self.mudar_status(item[0])
@@ -1406,6 +1708,13 @@ class Janela:
                     self.barra.mostrar(*item)
                 continue
             self.conversa_velha = self.receber(item) or self.conversa_velha
+        buscando = bool(pesquisador and pesquisador.etapa)
+        if buscando != self.parando:
+            self.parando = buscando
+            if buscando:
+                self.botao_parar.pack(side="right", padx=(0, 8), before=self.status)
+            else:
+                self.botao_parar.pack_forget()
         if self.raiz.state() != "withdrawn":  # escondida, não gasta nada desenhando
             if self.conversa_velha:
                 self.conversa_velha = False
@@ -1417,9 +1726,13 @@ class Janela:
         c, y = self.conversa, 6
         largura, altura = c.winfo_width(), c.winfo_height()
         c.delete("all")
+        self.links = {}
         if not self.mensagens:
             c.create_text(largura / 2, altura / 2, text="A conversa aparece aqui.", fill=APAGADO, font=("Segoe UI", 11))
         for quem, texto in self.mensagens:
+            if quem in ("pesquisa", "historico"):
+                y = self.desenhar_cartao(quem, texto, y, largura)
+                continue
             if quem == "sistema":
                 aviso = c.create_text(14, y, text=texto, anchor="nw", width=largura - 28, fill=APAGADO, font=("Segoe UI", 9))
                 y = c.bbox(aviso)[3] + 6
@@ -1436,6 +1749,146 @@ class Janela:
             y += alta + 8
         c.config(scrollregion=(0, 0, largura, max(y, altura)))
         c.yview_moveto(1)
+
+    def desenhar_cartao(self, tipo, dados, y, largura):
+        """Resposta de pesquisa com as fontes, ou a lista do histórico. Devolve onde termina."""
+        c, topo, caber = self.conversa, y, min(largura - 8, 600)
+        itens = []
+
+        def escrever(texto, cor=TEXTO, tamanho=11, estilo="normal", acao=None, depois=4):
+            nonlocal y
+            item = c.create_text(16, y + 9, text=texto, anchor="nw", width=caber - 32, fill=cor,
+                                 font=("Segoe UI", tamanho, estilo), tags="link" if acao else "")
+            if acao:
+                self.links[item] = acao
+            itens.append(item)
+            y = c.bbox(item)[3] - 9 + depois
+
+        if tipo == "historico":
+            escrever("ÚLTIMAS PESQUISAS", AZUL, 9, "bold", depois=6)
+            for item in dados:
+                quando = datetime.datetime.fromtimestamp(item["quando"])
+                escrever(f"{quando:%d/%m %H:%M}   {item['pergunta'][:110]}", AZUL, 10, acao=lambda item=item: self.rever(item))
+        else:
+            escrever(dados["texto"], depois=8)
+            fontes, fora = dados.get("fontes") or [], dados.get("indisponiveis") or []
+            if fontes:
+                escrever("FONTES", AZUL, 9, "bold")
+            for i, fonte in enumerate(fontes, 1):
+                escrever(f"[{i}] {fonte['titulo'][:90]} ({dominio(fonte['link'])})", AZUL, 9,
+                         acao=lambda link=fonte["link"]: self.abrir_link(link))
+            if not dados.get("pesquisou"):
+                escrever("Respondi com o que a IA já sabia, sem consultar a internet.", APAGADO, 9)
+            elif not fontes:
+                escrever("A IA pesquisou, mas não citou nenhuma fonte. Confira antes de confiar.", "#ffb4a8", 9)
+            for item in fora:
+                escrever(f"Indisponível: {item['nome']} ({item['motivo']})", APAGADO, 9)
+            quando = datetime.datetime.fromtimestamp(dados["quando"])
+            escrever(f"Resposta guardada de {quando:%d/%m às %H:%M}. Diga \"pesquisa de novo\" para atualizar."
+                     if dados.get("cache") else f"{quando:%H:%M}  ·  {dados.get('segundos', 0)} s", APAGADO, 9)
+        caixa = caixa_redonda(c, 2, topo, caber, y + 14, 14, fill=PAINEL, outline="")
+        for item in itens:
+            c.tag_raise(item, caixa)
+        return y + 22
+
+    def clicou_conversa(self, evento):
+        x, y = self.conversa.canvasx(evento.x), self.conversa.canvasy(evento.y)
+        for item in self.conversa.find_overlapping(x, y, x, y):
+            if item in self.links:
+                self.links[item]()
+                return
+
+    @staticmethod
+    def abrir_link(link):
+        if link.startswith(("https://", "http://")):
+            webbrowser.open(link)
+
+    def rever(self, item):
+        self.mensagens.append(("pesquisa", {**item, "cache": True}))
+        self.conversa_velha = True
+
+    def configurar(self):
+        """Janela para guardar as chaves. Elas vão para o cofre do Windows, nunca para um arquivo."""
+        self.mostrar()
+        topo = tk.Toplevel(self.raiz, bg=FUNDO, padx=24, pady=20)
+        topo.title("Configurar pesquisa")
+        topo.transient(self.raiz)
+        topo.resizable(False, False)
+
+        def escrever(texto, cor=TEXTO, tamanho=10, estilo="normal", espaco=(0, 6)):
+            rotulo = tk.Label(topo, text=texto, fg=cor, bg=FUNDO, font=("Segoe UI", tamanho, estilo), justify="left",
+                              anchor="w", wraplength=430)
+            rotulo.pack(fill="x", pady=espaco)
+            return rotulo
+
+        def campo(titulo, explicacao, site):
+            escrever(titulo, AZUL, 10, "bold", (10, 2))
+            escrever(explicacao, APAGADO, 9)
+            linha = tk.Frame(topo, bg=FUNDO)
+            linha.pack(fill="x")
+            entrada = tk.Entry(linha, show="•", width=38, bg=PAINEL, fg=TEXTO, insertbackground=AZUL, relief="flat",
+                               font=("Segoe UI", 11))
+            entrada.pack(side="left", ipady=6, fill="x", expand=True)
+            Botao(linha, "Criar chave", lambda: webbrowser.open(site)).pack(side="right", padx=(8, 0))
+            return entrada
+
+        escrever("Pesquisa inteligente", tamanho=14, estilo="bold")
+        escrever("Com uma chave gratuita, o Jarvis entende perguntas, pesquisa e responde com as fontes.")
+        gemini = campo("1. Google Gemini (necessária)", "Entre com sua conta Google, crie a chave, copie e cole aqui. Não ative o "
+                       "faturamento: assim não há cobrança.", "https://aistudio.google.com/apikey")
+        tavily = campo("2. Tavily (opcional)", "Acrescenta a busca geral na internet. 1.000 créditos grátis por mês.",
+                       "https://app.tavily.com")
+        escrever("No plano gratuito, o Google pode usar suas perguntas para melhorar os produtos dele. Não pergunte coisas "
+                 "sigilosas.", APAGADO, 9, espaco=(12, 4))
+        situacao = escrever("A pesquisa já está configurada." if tem_chave() else "", AZUL)
+        resultado = queue.Queue()
+
+        def testar():
+            erro = "O serviço de pesquisa não respondeu."
+            try:
+                for recado in pesquisador.conversar({"testar": True}):
+                    if recado["tipo"] == "resposta":
+                        erro = ""
+                    elif recado["tipo"] == "erro":
+                        erro = recado["texto"]
+            except (OSError, pywintypes.error):
+                pass
+            for nome in CREDENCIAIS:  # não guarda chave que o serviço recusou
+                if f"{nome.split('/')[1]} não foi aceita" in erro:
+                    try:
+                        win32cred.CredDelete(nome, win32cred.CRED_TYPE_GENERIC)
+                    except pywintypes.error:
+                        pass
+            resultado.put(erro)
+
+        def esperar():
+            if not topo.winfo_exists():
+                return
+            try:
+                erro = resultado.get_nowait()
+            except queue.Empty:
+                topo.after(150, esperar)
+                return
+            situacao.config(text=erro or "Tudo certo! Já pode perguntar qualquer coisa.", fg="#ffb4a8" if erro else "#3ddc97")
+
+        def salvar():
+            chaves = [entrada.get().strip() for entrada in (gemini, tavily)]
+            if not any(chaves):
+                situacao.config(text="Cole a chave primeiro.", fg="#ffb4a8")
+                return
+            for nome, chave in zip(CREDENCIAIS, chaves):
+                if chave:
+                    win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": nome, "UserName": "Jarvis",
+                                         "CredentialBlob": chave, "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE})
+            gemini.delete(0, "end")
+            tavily.delete(0, "end")
+            situacao.config(text="Testando a chave...", fg=AZUL)
+            threading.Thread(target=testar, daemon=True).start()
+            esperar()
+
+        Botao(topo, "Salvar e testar", salvar, cor=AZUL, letra=FUNDO).pack(anchor="e", pady=(8, 0))
+        gemini.focus_set()
+        return topo
 
     def desenhar(self):
         """Painel lateral: o reator se move sempre; o resto muda uma vez por segundo."""
@@ -1554,14 +2007,15 @@ def trabalhar(janela):
         ativo = True
         while ativo:
             avisar_lembretes()
+            pesquisador.falar_prontas()
             try:
                 comando = janela.fila_comandos.get_nowait()
             except queue.Empty:
                 if not (microfone and janela.ouvindo):
-                    status("Microfone desligado. Digite um comando.")
+                    status(pesquisador.etapa or "Microfone desligado. Digite um comando.")
                     time.sleep(0.2)
                     continue
-                status("Ouvindo... diga \"Jarvis\"")
+                status(pesquisador.etapa or "Ouvindo... diga \"Jarvis\"")
                 frase = ouvir(reconhecedor, microfone, espera=1)
                 if not janela.ouvindo:
                     continue
@@ -1583,7 +2037,8 @@ def trabalhar(janela):
                 status("Processando...")
                 mostrar_barra("pensando", comando)
                 ativo = executar(comando)
-                mostrar_barra("fim")
+                if not pesquisador.etapa:
+                    mostrar_barra("fim")
         janela.fila_tela.put(None)  # "Jarvis, desligar" fecha a janela
     except Exception as erro:
         print(f"Erro: {erro}")
@@ -1610,7 +2065,8 @@ def main():
     # Sem isto o Windows trata a janela como "Python" e usa o ícone dele na barra de tarefas
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ID_WINDOWS)
     janela = Janela()
-    global mostrar_barra
+    global mostrar_barra, pesquisador
+    pesquisador = Pesquisador(janela)
     mostrar_barra = lambda estado, dados=None: janela.fila_tela.put((estado, dados))
     saida = sys.stdout
     sys.stdout = janela
@@ -1621,6 +2077,7 @@ def main():
         janela.atualizar()
         janela.raiz.mainloop()
     finally:
+        pesquisador.parar()
         janela.bandeja.encerrar()
         sys.stdout = saida
         console(True)
