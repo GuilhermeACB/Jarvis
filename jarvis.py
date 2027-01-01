@@ -1280,7 +1280,10 @@ RETOMAR = re.compile(EDUCADO + r"(?:"
 # ---------- O gosto musical do Jarvis ----------
 GOSTO = {
     "rock": ("Céu Azul | Charlie Brown Jr", "Tempo Perdido | Legião Urbana", "Maluco Beleza | Raul Seixas", "Mulher de Fases | Raimundos",
-             "Back in Black | AC/DC", "Don't Stop Me Now | Queen", "Sweet Child O' Mine | Guns N' Roses", "Do I Wanna Know | Arctic Monkeys"),
+             "Back in Black | AC/DC", "Thunderstruck | AC/DC", "Highway to Hell | AC/DC", "Shoot to Thrill | AC/DC",
+             "T.N.T. | AC/DC", "You Shook Me All Night Long | AC/DC", "Iron Man | Black Sabbath", "Paranoid | Black Sabbath", "Should I Stay or Should I Go | The Clash",
+             "Another One Bites the Dust | Queen", "Smoke on the Water | Deep Purple", "Enter Sandman | Metallica", "Whole Lotta Love | Led Zeppelin",
+             "Paint It, Black | The Rolling Stones", "Welcome to the Jungle | Guns N' Roses", "Livin' On A Prayer | Bon Jovi", "Don't Stop Me Now | Queen", "Sweet Child O' Mine | Guns N' Roses", "Do I Wanna Know | Arctic Monkeys"),
     "rap": ("Vida Loka, Pt. 1 | Racionais MC's", "Negro Drama | Racionais MC's", "Lose Yourself | Eminem", "Still D.R.E. | Dr. Dre", "AmarElo | Emicida"),
     "samba": ("Deixa a Vida Me Levar | Zeca Pagodinho", "Trem das Onze | Demônios da Garoa", "Conselho | Almir Guineto", "O Show Tem Que Continuar | Fundo de Quintal"),
     "mpb": ("Gostava Tanto de Você | Tim Maia", "Não Quero Dinheiro | Tim Maia", "Mas Que Nada | Jorge Ben Jor", "País Tropical | Jorge Ben Jor", "Sina | Djavan"),
@@ -1306,6 +1309,8 @@ def musica_do_gosto(comando, respondendo=False):
     if not (MUSICA_DO_GOSTO.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
         return False
     genero = next((nome for nome, jeitos in GENERO.items() if re.search(rf"\b(?:{jeitos})\b", comando)), None)
+    if not genero and random.random() < 0.75:  # roqueiro: sem pedir estilo, três em cada quatro são rock
+        genero = "rock"
     todas = [nome for chave, nomes in GOSTO.items() if genero in (None, chave) for nome in nomes]
     tocadas = [nome for nome in ler_ajustes().get("do_gosto", []) if isinstance(nome, str)]
     recentes = [nome for nome in tocadas if nome in todas][-min(15, len(todas) - 1):]

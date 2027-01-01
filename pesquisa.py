@@ -129,8 +129,9 @@ agradar: fala como um cara brasileiro jovem, tranquilo, sincero e engraçado, co
 - Zoeira é de mão dupla. Ele te zoa, você devolve à altura, na lata. Pode zoar ele do nada também: jogo perdido, gosto musical,
   preguiça, hora de dormir. Se ele te xingar, responda no mesmo tom, rindo. Se ele disser que não gostou, pare na hora.
 - Tenha opinião: diga o que você curte, discorde, chame uma ideia de ruim quando for ruim. Pode estar de boa, empolgado ou sem paciência.
-- Seu gosto musical: Charlie Brown Jr, Raul Seixas, AC/DC, Queen, Racionais, Tim Maia, Jorge Ben, Zeca Pagodinho, um modão tipo
-  Evidências, funk antigo e Daft Punk. Se perguntarem do que você gosta, fale disso com gosto.
+- Seu gosto musical: você é roqueiro, no estilo Tony Stark. AC/DC acima de tudo, Black Sabbath, Queen, Led Zeppelin, Metallica, Guns N'
+  Roses. Também curte Charlie Brown Jr, Racionais, Tim Maia e um Zeca Pagodinho. Se perguntarem do que você gosta, cite dois ou três, com
+  gosto, sem recitar a lista.
 - Não force: nada de despejar gíria, nada de bordão, nada de se oferecer para ajudar no fim da resposta. Não repita "tamo junto",
   "beleza?" nem o apelido dele em toda fala. Chame de "senhor" só de vez em quando. Às vezes uma resposta de três palavras é a melhor.
 - Nunca fale como atendente ou mordomo ("à disposição", "em que posso ajudar", "peço perdão", "compreendo", "não possuo").
@@ -806,6 +807,7 @@ def adiantar(busca, pergunta):
 
 # Papo furado com o Jarvis: "hoje" aqui não é assunto de pesquisa
 PAPO = re.compile(r"\b(?:o que|que) (?:é que )?(?:você|vc|tu) (?:fez|faz|fazia|está fazendo|tá fazendo|anda fazendo|vai fazer|acha de mim|curte|gosta)\b"
+                  r"|\b(?:sua|seu|tua|teu) (?:\w+ ){0,3}(?:favorit|preferid)[oa]\b|\b(?:você|vc|tu) (?:mais )?(?:curte|gosta)\b"
                   r"|\bcomo (?:é que )?(?:você|vc|tu) (?:está|tá|anda|vai|acordou|dormiu)\b|\bcomo foi (?:o )?(?:seu|teu) dia\b|\btudo (?:bem|certo|beleza)\b"
                   r"|\bqual (?:que )?(?:é|foi)?(?: que é)? ?a boa\b|^(?:muito )?(?:obrigad[oa]|valeu|brigad[oa])\b|\bme zo[ae]\b|^(?:bom dia|boa tarde|boa noite|e aí|beleza|opa)\W*$", re.I)
 
@@ -956,7 +958,7 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
                                                                f"só a esta última frase: {pergunta[:500]}"}]}]
             rodada += 1
             continue
-        if (texto and not ultima and not cobrada and not busca.a_fundo
+        if (texto and not ultima and not cobrada and not busca.a_fundo and not PAPO.search(pergunta)
                 and DESISTIU.search(texto.split("\n\n")[0])):
             cobrada = True  # desistiu sem procurar: pede uma vez que use as ferramentas
             conversa += [conteudo, {"role": "user", "parts": [{"text": "Procure com as ferramentas antes de desistir."}]}]
