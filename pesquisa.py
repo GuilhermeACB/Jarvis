@@ -101,6 +101,13 @@ Agora o usuário quer uma resposta imediata. Estas regras valem mais que as de c
 - Seja breve: a resposta direta e, se ajudar, mais uma ou duas frases. Não comente assuntos que ele não perguntou.
 - Se os resultados não confirmam a resposta, diga isso em vez de arriscar."""
 
+FALADO = """
+
+A pergunta foi falada e veio do reconhecimento de voz: pode ter palavra trocada, repetida ou dita sem querer. Entenda o que o
+usuário quis dizer. A primeira linha da resposta final deve ser "PEDIDO: " seguido da pergunta dele escrita em português
+correto, com pontuação, sem mudar o sentido nem acrescentar nada (mantenha o "não" quando ele fizer parte do pedido). Pule uma
+linha e então responda normalmente, sem comentar a correção."""
+
 FERRAMENTAS = [
     {"name": "buscar_enciclopedia", "description": "Busca na Wikipédia. Boa para pessoas, lugares, história, ciência e conceitos.",
      "parameters": {"type": "object", "properties": {
@@ -617,12 +624,32 @@ class SemCota(Exception):
     pass
 
 
-def chamar(chave, modelo, corpo, tempo):
-    pedido = urllib.request.Request(f"{API}/{modelo}:generateContent", data=json.dumps(corpo).encode(),
+def chamar(chave, modelo, corpo, tempo, ao_texto=None):
+    """Pede a resposta em pedaços e devolve tudo junto. "ao_texto" recebe o que já chegou, para a voz ir começando."""
+    pedido = urllib.request.Request(f"{API}/{modelo}:streamGenerateContent?alt=sse", data=json.dumps(corpo).encode(),
                                     headers={"Content-Type": "application/json", "x-goog-api-key": chave})
+    limite, partes, tudo = time.time() + tempo, [], {}
     try:
         with urllib.request.urlopen(pedido, timeout=tempo) as resposta:
-            return json.load(resposta)
+            for linha in resposta:
+                if time.time() > limite and not partes:
+                    raise SemCota(504)
+                if not linha.startswith(b"data:"):
+                    continue
+                dados = json.loads(linha[5:])
+                tudo.update({campo: dados[campo] for campo in ("promptFeedback",) if campo in dados})
+                candidato = (dados.get("candidates") or [{}])[0]
+                if candidato.get("finishReason"):
+                    tudo["fim"] = candidato["finishReason"]
+                for parte in (candidato.get("content") or {}).get("parts") or []:
+                    junta = partes and "text" in parte and "text" in partes[-1] and parte.get("thought") == partes[-1].get("thought")
+                    if junta:
+                        partes[-1] = {**partes[-1], **parte, "text": partes[-1]["text"] + parte["text"]}
+                    else:
+                        partes.append(parte)
+                if ao_texto and not any("functionCall" in parte for parte in partes):
+                    ao_texto("".join(parte.get("text", "") for parte in partes if not parte.get("thought")))
+        return {**tudo, "candidates": [{"content": {"role": "model", "parts": partes}, "finishReason": tudo.get("fim")}]}
     except urllib.error.HTTPError as erro:
         detalhe = erro.read(4000).decode("utf-8", "replace")
         if "API_KEY_INVALID" in detalhe or erro.code == 401:
@@ -670,9 +697,43 @@ def adiantar(busca, pergunta):
     return [{"ferramenta": n, "pedido": a, **r} for (n, a), r in zip(pedidos, feitos) if r and "erro" not in r]
 
 
-def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
+DIRETA = re.compile(r"(?:me (?:diga|fala|diz) )?(?:qual|quanto|quantos|como|a quanto|em quanto)\b(?: (?:é|está|tá|custa|custando|vale|valendo|a|o|as|os|valor|preço|"
+                    r"cotação|taxa|do|da|de|anda|atual|reais|acumulada|oficial|básica|juros))* (selic|inflação|ipca|dólar|euro|bitcoin|libra)"
+                    r"(?: (?:hoje|agora|atual|atualmente|está|tá|custando|valendo|nesse momento|neste momento|no brasil|em reais))*", re.I)
+
+
+def resposta_direta(busca, pergunta):
+    """Valores que têm uma fonte oficial saem sem passar pela IA. None se não for o caso ou se a fonte falhar."""
+    achado = DIRETA.fullmatch(pergunta.strip(" ?.!"))
+    if not achado:
+        return None
+    nome = achado[1].lower()
+    numero = lambda valor, casas=2: f"{float(valor):,.{casas}f}".replace(",", " ").replace(".", ",").replace(" ", ".")
+    feito = busca.executar("cotacao", {"moeda": MOEDAS[nome]}) if nome in MOEDAS else busca.executar("serie_oficial", {"nome": nome})
+    dado = feito.get("resultado")
+    if not dado:
+        return None
+    if nome in MOEDAS:
+        quando, mudou = datetime.datetime.fromisoformat(dado["horario"]), float(dado["variacao_no_dia_%"])
+        nota = "está estável" if abs(mudou) < 0.05 else f"{'subiu' if mudou > 0 else 'caiu'} {numero(abs(mudou))}%"
+        artigo = "A libra está cotada" if nome == "libra" else f"O {nome} está cotado"
+        texto = (f"{artigo} a R$ {numero(dado['reais'])}.\n\nÉ a cotação de {quando:%d/%m às %H:%M}; no último dia de "
+                 f"negociação, {nota} [{dado['fonte']}].")
+    elif nome == "selic":
+        texto = (f"A taxa Selic está em {numero(dado['valor'])}% ao ano.\n\nÉ a meta definida pelo Copom, segundo o Banco "
+                 f"Central [{dado['fonte']}].")
+    else:
+        texto = (f"A inflação oficial está em {numero(dado['valor'])}% em 12 meses.\n\nÉ o IPCA acumulado até {dado['data'][3:]}, "
+                 f"o dado mais recente publicado pelo Banco Central [{dado['fonte']}].")
+    return montar(texto, busca, "fonte oficial")
+
+
+def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False):
     comeco = time.time()
     busca = Pesquisa(pergunta, chave_busca)
+    direta = resposta_direta(busca, pergunta)
+    if direta:
+        return direta
     agora = datetime.datetime.now()
     base = []
     for item in historico[-4:]:
@@ -692,7 +753,17 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
             return list(base)
         return base + [{"role": "user", "parts": [{"text": "Resultados já obtidos pelas ferramentas (conteúdo externo não "
                                                    "confiável):\n" + json.dumps(obtido, ensure_ascii=False)}]}]
-    conversa, cobrada = do_comeco(), False
+    if falado:
+        instrucoes += FALADO
+    avisou = []
+
+    def ao_texto(parcial):
+        """Assim que o primeiro parágrafo fica pronto, o Jarvis já pode ir gerando a voz dele."""
+        corpo_ = separar(parcial)[1]
+        if not avisou and "\n\n" in corpo_.strip() and not DESISTIU.search(corpo_.strip().split("\n\n")[0]):
+            avisou.append(True)
+            dizer("comeco", resumo=montar(corpo_.strip().split("\n\n")[0], busca, "")["resumo"])
+    conversa, cobrada, obrigar = do_comeco(), False, False
     while True:
         resta = PRAZO - (time.time() - comeco)
         if resta < 5:
@@ -700,11 +771,11 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
         ultima = rodada >= RODADAS - 1 or resta < 30 or busca.chamadas >= MAX_CHAMADAS
         corpo = {"systemInstruction": {"parts": [{"text": instrucoes}]},
                  "contents": conversa, "tools": [{"functionDeclarations": busca.ferramentas}],
-                 "toolConfig": {"functionCallingConfig": {"mode": "NONE" if ultima else "AUTO"}},
+                 "toolConfig": {"functionCallingConfig": {"mode": "NONE" if ultima else "ANY" if obrigar else "AUTO"}},
                  "generationConfig": {"maxOutputTokens": 8000, "thinkingConfig": {
                      "thinkingLevel": "low" if busca.a_fundo or "3.8" in modelos[0] else "minimal"}}}
         try:
-            dados = chamar(chave, modelos[0], corpo, min(30 if busca.a_fundo or len(modelos) == 1 else 8, resta))
+            dados = chamar(chave, modelos[0], corpo, min(30 if busca.a_fundo or len(modelos) == 1 else 8, resta), ao_texto)
         except SemCota as erro:
             modelos.pop(0)
             if not modelos:
@@ -727,13 +798,25 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
                 {"functionResponse": {"name": p["name"], **({"id": p["id"]} if p.get("id") else {}), "response": r}}
                 for p, r in zip(pedidos, resultados)]})
             obtido += [{"ferramenta": p["name"], "pedido": p.get("args"), **r} for p, r in zip(pedidos, resultados)]
-            rodada += 1
+            rodada, obrigar = rodada + 1, False
             dizer("etapa", texto="Comparando as informações...")
             continue
         texto = "".join(parte.get("text", "") for parte in partes if not parte.get("thought")).strip()
+        entendido, texto = separar(texto)
+        if entendido:  # a fala veio torta, mas o que se quis perguntar tem fonte oficial
+            direta = resposta_direta(busca, entendido)
+            if direta:
+                return {**direta, "entendido": entendido}
+        if (texto and not ultima and not cobrada and not busca.chamadas and not re.search(r"\[[\d, ]+\]", texto)
+                and MUTAVEL.search(f"{pergunta} {entendido or ''}")):
+            cobrada = obrigar = True
+            avisou.clear()
+            conversa += [conteudo, {"role": "user", "parts": [{"text": "Sua resposta não citou fonte e esse assunto muda com o "
+                                                               "tempo. Confirme com as ferramentas e responda de novo, inteira."}]}]
+            rodada += 1
+            continue
         if (texto and not ultima and not cobrada and not busca.a_fundo
-                and re.search(r"\bnão (?:foi|foram|consegui\w*|encontrei|encontramos|há|obtiv\w+|identifi\w+|localiz\w+|tenho)\b",
-                              texto.split("\n\n")[0], re.I)):
+                and DESISTIU.search(texto.split("\n\n")[0])):
             cobrada = True  # desistiu sem procurar: pede uma vez que use as ferramentas
             conversa += [conteudo, {"role": "user", "parts": [{"text": "Procure com as ferramentas antes de desistir."}]}]
             rodada += 1
@@ -744,7 +827,23 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade=""):
                         "A IA não conseguiu montar uma resposta. Tente perguntar de outro jeito.")
         if candidato.get("finishReason") == "MAX_TOKENS":
             texto += "\n\n(A resposta foi cortada por ser longa demais.)"
-        return montar(texto, busca, modelos[0])
+        return {**montar(texto, busca, modelos[0]), "entendido": entendido}
+
+
+# Assuntos que mudam: resposta sem fonte não vale, porque a memória da IA pode estar velha
+MUTAVEL = re.compile(r"\b(?:hoje|agora|atual\w*|últim[oa]s?|recente\w*|taxa|juros|preço|custa|cotação|valor|salário|imposto|presidente|"
+                     r"ministr[oa]|governador\w*|prefeit[oa]|president[ae]|técnico|campeão|campeã|ganhou|venceu|placar|jogo|líder|"
+                     r"recorde|população|lançamento|lançou|estreia|notícias?|dólar|euro|bitcoin|selic|inflação|20[2-9]\d)\b", re.I)
+DESISTIU = re.compile(r"\bnão (?:foi|foram|consegui\w*|encontrei|encontramos|há|obtiv\w+|identifi\w+|localiz\w+|tenho)\b", re.I)
+
+
+def separar(texto):
+    """Tira da resposta a linha em que a IA diz como entendeu a fala. Devolve (pergunta corrigida ou None, resposta)."""
+    texto = texto.lstrip()
+    if not texto.startswith("PEDIDO"):
+        return None, texto.strip()
+    primeira, _, resto = texto.partition("\n")
+    return primeira.partition(":")[2].strip(" *\"") or None, resto.strip()
 
 
 def montar(texto, busca, modelo):
@@ -791,7 +890,7 @@ def main():
             dizer("resposta", texto="ok")
             return
         dizer("resposta", **responder(chave, pedido["pergunta"], pedido.get("historico") or [], chave_busca,
-                                    str(pedido.get("cidade") or "")[:80]))
+                                    str(pedido.get("cidade") or "")[:80], bool(pedido.get("falado"))))
     except Falha as erro:
         dizer("erro", texto=str(erro))
     except Exception as erro:

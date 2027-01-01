@@ -270,6 +270,111 @@ class Mp3:
 
 
 # ---------- Provedores ----------
+class Conexao:
+    """Ligação com a voz gratuita, aberta antes da hora: conectar leva mais de 1 segundo, gerar a voz só 0,2."""
+    DURA = 25      # segundos parada; depois disso o serviço pode já ter desligado
+    ESQUECER = 60  # segundos parada até fechar
+
+    def __init__(self):
+        self.trava = threading.Lock()
+        self.laco = self.livre = self.abrindo = None  # livre: (ligação, sessão, última vez usada)
+
+    def rodar(self, tarefa):
+        with self.trava:
+            if not self.laco:
+                self.laco = asyncio.new_event_loop()
+                threading.Thread(target=self.laco.run_forever, daemon=True).start()
+        return asyncio.run_coroutine_threadsafe(tarefa, self.laco)
+
+    def serve(self):
+        livre = self.livre
+        return livre and not livre[0].closed and time.time() - livre[2] < self.DURA
+
+    def aquecer(self):
+        if not self.serve() and not (self.abrindo and not self.abrindo.done()):
+            self.abrindo = self.rodar(self.guardar_nova())
+
+    async def guardar_nova(self):
+        try:
+            await self.devolver(*await self.abrir())
+        except Exception:
+            pass  # era só um adiantamento; na hora de falar tenta de novo
+
+    async def devolver(self, ligacao, sessao):
+        antiga, self.livre = self.livre, (ligacao, sessao, time.time())
+        if antiga:
+            await self.fechar(*antiga[:2])
+        self.laco.call_later(self.ESQUECER, lambda: asyncio.ensure_future(self.esquecer(ligacao)))
+
+    async def esquecer(self, ligacao):
+        livre = self.livre
+        if livre and livre[0] is ligacao and time.time() - livre[2] >= self.ESQUECER - 1:
+            self.livre = None
+            await self.fechar(*livre[:2])
+
+    @staticmethod
+    async def fechar(ligacao, sessao):
+        try:
+            await asyncio.wait_for(ligacao.close(), 2)
+        except Exception:
+            pass
+        await sessao.close()
+
+    @staticmethod
+    async def abrir():
+        import aiohttp
+        from edge_tts import constants, drm, network, protocol
+        sessao = aiohttp.ClientSession(trust_env=True)
+        try:
+            ligacao = await asyncio.wait_for(sessao.ws_connect(
+                f"{constants.WSS_URL}&ConnectionId={protocol.connect_id()}&Sec-MS-GEC={drm.DRM.generate_sec_ms_gec()}"
+                f"&Sec-MS-GEC-Version={constants.SEC_MS_GEC_VERSION}", compress=15,
+                headers=drm.DRM.headers_with_muid(constants.WSS_HEADERS), ssl=network.SSL_CTX), 6)
+            await ligacao.send_str(
+                f"X-Timestamp:{protocol.date_to_string()}\r\nContent-Type:application/json; charset=utf-8\r\n"
+                'Path:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":'
+                '"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n')
+            return ligacao, sessao
+        except BaseException:
+            await sessao.close()
+            raise
+
+    async def falar(self, fala, saida):
+        """Pede a voz e vai pondo o MP3 na fila "saida"; None marca o fim."""
+        import aiohttp
+        from edge_tts import protocol
+        ligacao = sessao = None
+        inteira = False
+        try:
+            if self.abrindo and not self.abrindo.done():
+                await asyncio.wait_for(asyncio.wrap_future(self.abrindo), 7)
+            if self.serve():
+                (ligacao, sessao, _), self.livre = self.livre, None
+            else:
+                ligacao, sessao = await self.abrir()
+            await ligacao.send_str(protocol.ssml_headers_plus_data(
+                protocol.connect_id(), protocol.date_to_string(), protocol.mkssml(fala.tts_config, next(iter(fala.texts)))))
+            while not inteira:
+                recado = await asyncio.wait_for(ligacao.receive(), 8)
+                if recado.type == aiohttp.WSMsgType.BINARY:
+                    dados = protocol.parse_binary_message(recado.data)[1]
+                    if dados:
+                        saida.put(dados)
+                elif recado.type == aiohttp.WSMsgType.TEXT:
+                    inteira = "Path:turn.end" in recado.data
+                else:
+                    raise OSError("a ligação caiu")
+        finally:
+            saida.put(None)
+            if inteira:
+                await self.devolver(ligacao, sessao)
+            elif ligacao:
+                await self.fechar(ligacao, sessao)
+
+
+CONEXAO = Conexao()
+
+
 class Gratis:
     nome = "Voz gratuita"
 
@@ -279,18 +384,42 @@ class Gratis:
         _, voz, altura = VOZES_GRATIS.get(config["voz_gratis"], VOZES_GRATIS[PADRAO["voz_gratis"]])
         ritmo = round((config["velocidade"] + TONS[tom][0] - 1) * 100)
 
+        def nova():
+            return edge_tts.Communicate(datas(texto), voz, pitch=altura, rate=f"{ritmo:+d}%", connect_timeout=8,
+                                        receive_timeout=12)
+
         async def baixar():
             decodificador = Mp3()
             try:
-                fala = edge_tts.Communicate(datas(texto), voz, pitch=altura, rate=f"{ritmo:+d}%", connect_timeout=8,
-                                            receive_timeout=12)
-                async for parte in fala.stream():
+                async for parte in nova().stream():
                     if parte["type"] == "audio":
                         emitir(decodificador.converter(parte["data"]))
             finally:
                 decodificador.fechar()
+
+        def pela_conexao():
+            """Devolve False se não deu e nada foi tocado ainda."""
+            saida, decodificador, tocou = queue.Queue(), Mp3(), False
+            tarefa = CONEXAO.rodar(CONEXAO.falar(nova(), saida))
+            try:
+                while (dados := saida.get(timeout=20)) is not None:
+                    emitir(decodificador.converter(dados))
+                    tocou = True
+                tarefa.result(5)
+                return tocou
+            except Cancelado:
+                tarefa.cancel()
+                raise
+            except Exception:
+                tarefa.cancel()
+                if tocou:
+                    raise
+                return False
+            finally:
+                decodificador.fechar()
         try:
-            asyncio.run(baixar())
+            if not pela_conexao():
+                asyncio.run(baixar())
         except (Cancelado, FalhaVoz):
             raise
         except Exception as erro:  # sem internet ou serviço fora do ar
@@ -542,6 +671,15 @@ class Locutor:
         """O que precisa bater para um áudio adiantado servir. O volume é aplicado só ao tocar."""
         return texto, tom, vez, {**config, "volume": 0}
 
+    def ja_preparada(self, texto):
+        pronta = self.adiantada
+        return bool(pronta) and pronta[0][0] == limpar(texto)
+
+    def aquecer(self):
+        """Deixa a ligação com a voz pronta. Chamada quando o usuário começa a falar com o Jarvis."""
+        if self.ligada:
+            CONEXAO.aquecer()
+
     def preparar(self, texto, tom="normal"):
         """Começa a gerar já, para o som sair assim que for a hora de falar."""
         texto = limpar(texto)
@@ -596,7 +734,8 @@ class Locutor:
     def gerar(self, texto, tom, minha, config, fila, fim):
         """Produz o áudio, trocando de provedor se um falhar. O que ninguém conseguiu fica em fim["faltou"]."""
         ordem = [config["provedor"], "gratis"] if config["provedor"] in ("fish", "elevenlabs") else ["gratis"]
-        partes = dividir(texto)
+        # Na voz gratuita a primeira frase vai sozinha: quanto menor o pedido, antes sai o som
+        partes = dividir(texto, 50 if ordem == ["gratis"] else 220)
         emitido = [0]
 
         def emitir(pcm):

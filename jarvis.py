@@ -174,36 +174,156 @@ class Escuta:
 
 def preparar_escuta(reconhecedor, microfone, gravar):
     microfone.stream = Escuta(microfone, gravar)
-    reconhecedor.dynamic_energy_threshold = False  # o ajuste da biblioteca sobe durante a fala e corta o fim da frase
-    reconhecedor.pause_threshold = 0.6             # silêncio que encerra a frase; o normal é 0,8
-    reconhecedor.non_speaking_duration = 0.5
-    reconhecedor.phrase_threshold = 0.2
+    reconhecedor.operation_timeout = 8
 
 
-def ouvir(reconhecedor, microfone, espera=5, ceder=None):
-    """Escuta uma frase e devolve o texto em minúsculas ('' se não entender)."""
-    escuta = microfone.stream
+class Palpite:
+    """Um pedaço de fala sendo reconhecido pelo Google em segundo plano."""
+    def __init__(self, reconhecedor, microfone, pedacos):
+        self.texto, self.sem_rede = "", False
+        som = sr.AudioData(b"".join(pedacos), microfone.SAMPLE_RATE, microfone.SAMPLE_WIDTH)
+        self.tarefa = threading.Thread(target=self.reconhecer, args=(reconhecedor, som), daemon=True)
+        self.tarefa.start()
+
+    def reconhecer(self, reconhecedor, som):
+        try:
+            achado = reconhecedor.recognize_google(som, language="pt-BR", show_all=True)
+        except sr.UnknownValueError:
+            return
+        except (sr.RequestError, OSError):
+            self.sem_rede = True
+            return
+        # O Google manda várias versões; se alguma delas ouviu o nome do Jarvis, é essa que vale
+        versoes = [item.get("transcript", "") for item in achado.get("alternative", [])] if achado else []
+        self.texto = next((item for item in versoes if re.search(NOME, item.lower())), versoes[0] if versoes else "")
+
+    def pronto(self):
+        return not self.tarefa.is_alive()
+
+
+def aquecer():
+    """O usuário está falando com o Jarvis: deixa prontas a ligação da voz e a pesquisa."""
+    if locutor:
+        locutor.aquecer()
+    if pesquisador:
+        pesquisador.aquecer()
+
+
+def ditar(texto):
+    """Mostra na janela o que está sendo falado agora."""
+    if pesquisador:
+        pesquisador.janela.fila_tela.put({"ditado": texto})
+
+
+def depois_do_nome(texto):
+    achado = re.search(NOME, texto.lower())
+    return texto[achado.end():].strip() if achado else None
+
+
+PAUSA = 0.85         # segundos de silêncio que encerram a frase
+PAUSA_PALPITE = 0.3  # com este silêncio já manda reconhecer; se a pessoa continuar, o palpite é descartado
+
+
+def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
+    """Escuta uma frase, mostrando o texto enquanto ela é falada, e devolve em minúsculas ('' se não entender).
+    "atento": o nome já foi dito, então tudo que vier é pedido."""
+    escuta, bloco = microfone.stream, microfone.CHUNK / microfone.SAMPLE_RATE
     escuta.ceder = ceder
-    reconhecedor.energy_threshold = escuta.limite() or reconhecedor.energy_threshold
+    limite = escuta.limite() or reconhecedor.energy_threshold
+    alto = lambda som: audioop.rms(som, microfone.SAMPLE_WIDTH) > limite
+    antes, passou = collections.deque(maxlen=int(0.5 / bloco) + 1), 0
     try:
-        audio = reconhecedor.listen(microfone, timeout=espera, phrase_time_limit=8)
+        while True:
+            antes.append(escuta.read(microfone.CHUNK))
+            passou += bloco
+            if alto(antes[-1]):
+                break
+            if passou > espera:
+                raise sr.WaitTimeoutError
     except sr.WaitTimeoutError:
         escuta.devolver()
         return ""
     escuta.lidos.clear()
+    pedacos, chamado, mostrado = list(antes), atento, False
+    falando, quieto, total, ultimo, parciais, parcial, final = bloco, 0, 0, 0, 0, None, None
+    if atento:
+        aquecer()
     try:
-        achado = reconhecedor.recognize_google(audio, language="pt-BR", show_all=True)
-    except sr.UnknownValueError:
+        while total < (15 if chamado else 8):
+            pedacos.append(escuta.read(microfone.CHUNK))
+            total += bloco
+            if alto(pedacos[-1]):
+                falando, quieto, final = falando + bloco, 0, None
+            else:
+                quieto += bloco
+            if quieto >= PAUSA:
+                break
+            if quieto >= PAUSA_PALPITE and not final and falando >= 0.2:
+                final = Palpite(reconhecedor, microfone, pedacos)
+            if parcial and parcial.pronto():
+                texto, parcial = parcial.texto, None
+                resto = depois_do_nome(texto)
+                if resto is not None or (atento and texto):
+                    if not chamado or not mostrado:
+                        aquecer()
+                        escuta.ceder = None  # está falando com o Jarvis: a resposta anterior espera
+                    chamado = mostrado = True
+                    ditar(arrumar(resto if resto is not None else texto).rstrip("?"))
+                    mostrar_barra("ouvindo", resto if resto is not None else texto)
+            # Sem o nome nas primeiras tentativas, é conversa dos outros: para de perguntar ao Google até a frase acabar
+            if not parcial and not quieto and total - ultimo >= 0.6 and (chamado or parciais < 3):
+                parcial, ultimo, parciais = Palpite(reconhecedor, microfone, pedacos), total, parciais + 1
+    except sr.WaitTimeoutError:
+        ditar("")
         return ""
-    except sr.RequestError:
+    if falando < 0.2:
+        return ""  # só um estalo
+    final = final or Palpite(reconhecedor, microfone, pedacos)
+    final.tarefa.join(12)
+    if mostrado:
+        ditar("")
+    if final.sem_rede:
         print("Sem acesso ao reconhecimento de voz. Verifique a internet.")
+    texto, resto = final.texto, depois_do_nome(final.texto)
+    if not texto:
+        if mostrado:
+            mostrar_barra("fim")
         return ""
-    # O Google manda vários palpites; se algum deles ouviu o nome do Jarvis, é esse que vale
-    palpites = [item.get("transcript", "") for item in (achado or {}).get("alternative", [])] if achado else []
-    texto = next((item for item in palpites if re.search(NOME, item.lower())), palpites[0] if palpites else "")
-    if texto:
+    if resto is None and not atento:
+        if mostrado:
+            mostrar_barra("fim")
         print(f"Você: {texto}")
-    return texto.lower()
+        return texto.lower()
+    certo = arrumar(texto if resto is None else resto)
+    print(f"Você: {certo or 'Jarvis'}")
+    return (("jarvis " if resto is not None and not atento else "") + certo.lower().rstrip("?")).strip()
+
+
+# ---------- Correção do que foi falado ----------
+INTERROGATIVA = (r"(?:quem|qual|quais|quant[oa]s?|quando|onde|aonde|como|por ?qu[eê]|o qu[eê]|(?:a |de )?que (?:horas?|dia)|"
+                 r"(?:será que )?vai (?:chover|fazer|estar))\b")
+# Aqui as palavras são do usuário (nome de música, tarefa, lembrete): nada é mexido
+AO_PE_DA_LETRA = r"(?:(?:a )?nota|anot\w+|adicion\w+|toca\w*|coloca\w*|põe|bota|(?:me )?lembr\w+|conclu\w+|risc\w+)\b"
+
+
+def arrumar(texto):
+    """Tira hesitações, repetições e palavras ditas sem querer, sem mexer no sentido."""
+    certo = " ".join(texto.split()).strip(" ,.?")
+    if not re.match(AO_PE_DA_LETRA, certo, re.I):
+        troca = lambda padrao, novo: re.sub(padrao, novo, certo, flags=re.I).strip()
+        certo = troca(r"\b(?:ã+h*n*|a+hn|hã+n?|hu+m+|hm+|é{2,}|u+h+|e+h+)\b[, ]*", "")
+        certo = troca(r"^(?:(?:não|é|então|aí|ó|tipo|assim|bom|olha)[, ]+)+(?=" + INTERROGATIVA + ")", "")
+        certo = troca(r"\b([^\W\d]+)(?: \1\b)+", r"\1")
+        certo = troca(r"[, ]+(?:né|viu|entendeu|sabe)$", "")
+        if re.match(INTERROGATIVA, certo, re.I):  # "que horas são não"; mas "vai chover ou não" e "por que não" ficam
+            certo = troca(r"(?<!\bou)(?<!\bque)(?<!\bquê)(?<!\bainda) não$", "")
+        certo = troca(r"\b(taxa (?:básica )?)(?:circo|c[ée]lica?|seli[qk]?|selique|s[ée]lica|cíclica)\b", r"\1Selic")
+        for errado, novo in (("tá", "está"), ("tô", "estou"), ("cê", "você"), ("pra", "para"),
+                             ("menas", "menos"), ("seje", "seja"), ("esteje", "esteja"), ("pobrema", "problema")):
+            certo = troca(rf"\b{errado}\b", novo)
+        certo = certo or " ".join(texto.split())
+    pergunta = "?" if re.match(INTERROGATIVA, certo, re.I) else ""
+    return certo[:1].upper() + certo[1:] + pergunta if certo else ""
 
 
 # O nome, e os jeitos como o reconhecimento costuma escrevê-lo. Os pedaços só valem no começo da frase
@@ -426,6 +546,19 @@ def baixar_json(endereco, **campos):
         return json.load(resposta)
 
 
+PREVISOES = {}  # lugar -> (quando, previsão); a do painel é renovada a cada 15 minutos
+
+
+def clima_recente(lugar):
+    """A previsão guardada, se for recente; senão busca."""
+    quando, clima = PREVISOES.get(lugar.lower(), (0, None))
+    if time.time() - quando > 16 * 60:
+        clima = buscar_clima(lugar)
+        if clima:
+            PREVISOES[lugar.lower()] = time.time(), clima
+    return clima
+
+
 def buscar_clima(lugar):
     """Previsão do Open-Meteo para 'Cidade' ou 'Cidade, Estado'. None se não achar a cidade."""
     nome, _, estado = (parte.strip() for parte in lugar.partition(","))
@@ -494,7 +627,7 @@ def falar_clima(comando):
                 falar("Falta configurar a sua cidade.")
                 return
             lugar = minha
-        clima = buscar_clima(lugar)
+        clima = clima_recente(lugar)
     except Exception as erro:
         print(f"Erro no clima: {erro}")
         falar("Não consegui ver a previsão do tempo.")
@@ -844,6 +977,8 @@ class Pesquisador:
         self.numero = 0         # cada pesquisa tem um número; resposta de número antigo é ignorada
         self.etapa = None       # o que está fazendo agora, ou None se parado
         self.trabalho = None
+        self.reserva = None     # serviço já aberto, esperando a próxima pergunta
+        self.falado = False     # o pedido atual veio da voz, e não do teclado
         self.mb = 0             # memória usada pela última pesquisa, para diagnóstico
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
         self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
@@ -857,7 +992,7 @@ class Pesquisador:
         if guardada:
             self.entregar({**guardada, "cache": True})
             return
-        contexto = [{"pergunta": item["pergunta"], "resposta": item["texto"]} for item in self.sessao
+        contexto = [{"pergunta": item.get("entendido") or item["pergunta"], "resposta": item["texto"]} for item in self.sessao
                     if time.time() - item["quando"] < 1800][-4:]
         with self.trava:
             self.numero += 1
@@ -891,8 +1026,9 @@ class Pesquisador:
                     pass
         return ativa
 
-    def conversar(self, pedido, numero=None):
-        """Roda o serviço e devolve cada recado dele. O Windows encerra tudo junto se o Jarvis fechar."""
+    @staticmethod
+    def abrir():
+        """Abre o serviço, que fica esperando a pergunta. O Windows encerra tudo junto se o Jarvis fechar."""
         trabalho = win32job.CreateJobObject(None, "")
         limites = win32job.QueryInformationJobObject(trabalho, win32job.JobObjectExtendedLimitInformation)
         limites["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -902,12 +1038,58 @@ class Pesquisador:
                                     stderr=subprocess.DEVNULL, encoding="utf-8", cwd=PASTA,
                                     creationflags=subprocess.CREATE_NO_WINDOW,
                                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TEMP": pasta, "TMP": pasta})
+        # Entra no grupo antes de receber a pergunta, ou seja, antes de abrir qualquer navegador
+        win32job.AssignProcessToJobObject(trabalho, int(processo._handle))
+        return processo, trabalho, pasta
+
+    @staticmethod
+    def fechar(processo, trabalho, pasta):
+        processo.kill()
+        processo.wait()
+        processo.stdout.close()
+        try:
+            win32job.TerminateJobObject(trabalho, 1)  # nada sobrevive à pesquisa
+        except pywintypes.error:
+            pass
+        for _ in range(15):  # o Windows demora um pouco para soltar os arquivos do navegador
+            shutil.rmtree(pasta, ignore_errors=True)
+            if not os.path.exists(pasta):
+                break
+            time.sleep(0.2)
+
+    def aquecer(self):
+        """Deixa um serviço aberto esperando; se não for usado em 1 minuto, fecha."""
+        if self.reserva or not self.configurada():
+            return
+        self.reserva = "abrindo"
+
+        def abrir():
+            try:
+                nova = self.abrir()
+            except (OSError, pywintypes.error):
+                self.reserva = None
+                return
+            self.reserva = nova
+            time.sleep(60)
+            if self.pegar_reserva(nova):
+                self.fechar(*nova)
+        threading.Thread(target=abrir, daemon=True).start()
+
+    def pegar_reserva(self, esta=None):
+        with self.trava:
+            reserva = self.reserva
+            if not isinstance(reserva, tuple) or (esta and reserva is not esta):
+                return None
+            self.reserva = None
+            return reserva
+
+    def conversar(self, pedido, numero=None):
+        """Roda o serviço e devolve cada recado dele."""
+        processo, trabalho, pasta = self.pegar_reserva() or self.abrir()
         fim = threading.Timer(self.LIMITE, processo.kill)
         fim.daemon = True
         fim.start()
         try:
-            # Entra no grupo antes de receber a pergunta, ou seja, antes de abrir qualquer navegador
-            win32job.AssignProcessToJobObject(trabalho, int(processo._handle))
             with self.trava:
                 if numero is not None:
                     if numero != self.numero:
@@ -924,18 +1106,7 @@ class Pesquisador:
             yield {"tipo": "medida", "mb": round(usado["PeakJobMemoryUsed"] / 2 ** 20)}
         finally:
             fim.cancel()
-            processo.kill()
-            processo.wait()
-            processo.stdout.close()
-            try:
-                win32job.TerminateJobObject(trabalho, 1)  # nada sobrevive à pesquisa
-            except pywintypes.error:
-                pass
-            for _ in range(15):  # o Windows demora um pouco para soltar os arquivos do navegador
-                shutil.rmtree(pasta, ignore_errors=True)
-                if not os.path.exists(pasta):
-                    break
-                time.sleep(0.2)
+            self.fechar(processo, trabalho, pasta)
 
     @staticmethod
     def cidade_se_preciso(pergunta, contexto):
@@ -946,13 +1117,16 @@ class Pesquisador:
     def rodar(self, numero, pergunta, contexto):
         comeco, entregue, erro = time.time(), False, None
         try:
-            for recado in self.conversar({"pergunta": pergunta, "historico": contexto,
+            for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado,
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
                 if recado["tipo"] == "etapa":
                     self.etapa = recado["texto"]
                     mostrar_barra("pensando", recado["texto"])
+                elif recado["tipo"] == "comeco":
+                    if locutor:
+                        locutor.preparar(recado["resumo"][:350])
                 elif recado["tipo"] == "aviso":
                     print(recado["texto"])
                 elif recado["tipo"] == "erro":
@@ -969,6 +1143,10 @@ class Pesquisador:
                     item = {"quando": time.time(), "pergunta": pergunta, "segundos": round(time.time() - comeco),
                             **{campo: recado.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis",
                                                                       "pesquisou")}}
+                    entendido = recado.get("entendido")
+                    if entendido:
+                        self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), entendido)})
+                        item["entendido"] = entendido
                     self.entregar(item)
                     with TRAVA:
                         try:
@@ -987,7 +1165,8 @@ class Pesquisador:
     def entregar(self, item):
         self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-4:]
         if locutor:
-            locutor.preparar(item["resumo"][:350])  # a voz já vai sendo gerada enquanto o microfone termina de escutar
+            if not locutor.ja_preparada(item["resumo"][:350]):
+                locutor.preparar(item["resumo"][:350])  # a voz já vai sendo gerada enquanto o microfone termina de escutar
         self.prontas.put(item)
 
     def falar_prontas(self):
@@ -1602,7 +1781,7 @@ class Barra:
             self.animar()
 
     def texto(self):
-        texto = {"ouvindo": "Pode falar...", "pensando": self.dados, "fala": self.dados}[self.estado] or ""
+        texto = {"ouvindo": self.dados or "Pode falar...", "pensando": self.dados, "fala": self.dados}[self.estado] or ""
         return texto if len(texto) <= 150 else texto[:147] + "..."
 
     def esconder(self):
@@ -1832,6 +2011,7 @@ class Janela:
         self.fila_comandos = queue.Queue()  # comandos digitados ou dos botões
         self.fila_bandeja = queue.Queue()   # cliques no ícone perto do relógio
         self.ouvindo = True
+        self.ditado = ""  # o que o campo de texto mostra por causa da voz
         self.avisou = False
         self.passo = 0
         self.mensagens = []                 # (quem, texto) da conversa
@@ -1900,6 +2080,7 @@ class Janela:
                         cursor="xterm", bd=0, padx=0, pady=0)
         dica.place(x=3, rely=0.5, anchor="w")
         dica.bind("<Button-1>", lambda evento: self.entrada.focus_set())
+        self.entrada.bind("<Key>", lambda evento: aquecer() if evento.char.strip() else None, add="+")
         escrito.trace_add("write", lambda *nada: dica.place_forget() if escrito.get() else dica.place(x=3, rely=0.5, anchor="w"))
 
         # Uma linha só: mostra os atalhos ou, enquanto ele fala ou pesquisa, os controles disso
@@ -2095,7 +2276,20 @@ class Janela:
                 self.raiz.destroy()
                 return
             if isinstance(item, dict):
-                if "abrir" in item:
+                if "ditado" in item:
+                    if self.escrito.get() == self.ditado:  # se a pessoa estiver digitando, não mexe
+                        self.ditado = item["ditado"]
+                        self.escrito.set(self.ditado)
+                        self.entrada.icursor("end")
+                        self.entrada.xview_moveto(1)
+                elif "corrigir" in item:
+                    antes, depois = item["corrigir"]
+                    for i in range(len(self.mensagens) - 1, max(len(self.mensagens) - 6, -1), -1):
+                        if self.mensagens[i][0] == "voce" and self.mensagens[i][1].lower() == antes.lower():
+                            self.mensagens[i] = ("voce", depois)
+                            self.conversa_velha = True
+                            break
+                elif "abrir" in item:
                     self.configurar_voz() if item["abrir"] == "voz" else self.configurar()
                 else:
                     self.mensagens.append(next(iter(item.items())))
@@ -2550,14 +2744,15 @@ class Janela:
 
 
 def manter_clima(janela):
-    """Atualiza a previsão do painel a cada meia hora, sem travar a janela."""
+    """Atualiza a previsão do painel a cada 15 minutos, sem travar a janela."""
     while True:
         try:
-            with open(ARQUIVO_CIDADE, encoding="utf-8-sig") as arquivo:
-                janela.clima = buscar_clima(arquivo.read().strip()) or {}
+            cidade = minha_cidade()
+            PREVISOES.pop(cidade.lower(), None)
+            janela.clima = (clima_recente(cidade) if cidade else None) or {}
         except Exception:
             janela.clima = janela.clima or {}
-        time.sleep(1800 if janela.clima else 120)
+        time.sleep(900 if janela.clima else 120)
 
 
 def trabalhar(janela):
@@ -2588,6 +2783,7 @@ def trabalhar(janela):
                 locutor.nova_vez()
             avisar_lembretes()
             pesquisador.falar_prontas()
+            falado = False
             try:
                 comando = janela.fila_comandos.get_nowait()
             except queue.Empty:
@@ -2603,11 +2799,15 @@ def trabalhar(janela):
                 chamado = re.search(NOME + "(.*)", frase)
                 if chamado:
                     comando = chamado.group(1)
-                    if not comando:
-                        falar("Sim, senhor?")
+                    falado = True
+                    if not comando:  # pode ter sido só uma pausa depois do nome: espera um pouco antes de perguntar
                         status("Pode falar...")
                         mostrar_barra("ouvindo")
-                        comando = ouvir(reconhecedor, microfone)
+                        comando = ouvir(reconhecedor, microfone, espera=0.7, atento=True)
+                    if not comando:
+                        falar("Sim, senhor?")
+                        mostrar_barra("ouvindo")
+                        comando = ouvir(reconhecedor, microfone, atento=True)
                         if not comando:
                             mostrar_barra("fim")
                 elif aguardando_musica and frase:
@@ -2619,6 +2819,7 @@ def trabalhar(janela):
                     locutor.nova_vez()
                 status("Processando...")
                 mostrar_barra("pensando", comando)
+                pesquisador.falado = falado
                 ativo = executar(comando)
                 if not pesquisador.etapa:
                     mostrar_barra("fim")
