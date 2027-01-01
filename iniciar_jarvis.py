@@ -1,4 +1,4 @@
-# Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py e do pesquisa.py no GitHub e abre o Jarvis.
+# Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py e dos serviços no GitHub e abre o Jarvis.
 # Gerar: py -3.12 -m PyInstaller --onefile --noconsole --icon jarvis.ico --name Jarvis iniciar_jarvis.py
 
 import concurrent.futures
@@ -13,7 +13,7 @@ import urllib.request
 import winreg
 
 URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/main/"
-ARQUIVOS = ("pesquisa.py", "jarvis.py")  # o programa e o serviço de pesquisa
+ARQUIVOS = ("pesquisa.py", "voz.py", "jarvis.py")  # o programa e os serviços de pesquisa e de voz
 PASTA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 JARVIS = os.path.join(PASTA, "jarvis.py")
 

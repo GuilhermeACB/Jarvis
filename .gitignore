@@ -6,6 +6,8 @@ cidade.txt
 tarefas.txt
 lembretes.json
 pesquisas.json*
+voz.json*
+__pycache__/
 
 # Ficam so no computador
 backups/

@@ -1,0 +1,645 @@
+"""Serviço de voz do Jarvis: transforma texto em fala e toca enquanto ainda está sendo gerada.
+
+Provedores, na ordem: ElevenLabs (se configurada), voz neural gratuita da Microsoft e, sem internet, a voz do Windows.
+Para acrescentar outro, crie uma classe com "nome" e "gerar" e coloque em PROVEDORES.
+
+A chave da ElevenLabs vem da variável de ambiente ELEVENLABS_API_KEY ou do Gerenciador de Credenciais do Windows.
+Ela nunca vai para arquivo, tela ou mensagem de erro. ELEVENLABS_VOICE_ID, se existir, vale mais que a voz escolhida.
+"""
+import array
+import asyncio
+import ctypes
+import hashlib
+import http.client
+import json
+import math
+import os
+import queue
+import re
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PASTA = os.path.dirname(os.path.abspath(__file__))
+ARQUIVO = os.path.join(PASTA, "voz.json")  # suas preferências, só neste computador
+PASTA_CACHE = os.path.join(tempfile.gettempdir(), "jarvis_vozes")
+CREDENCIAL = "Jarvis/ElevenLabs"
+API = "https://api.elevenlabs.io"
+TAXA = 24000          # amostras por segundo; todos os provedores entregam PCM mono de 16 bits
+BLOCO = 1200          # amostras tocadas por vez (50 ms): é o tempo máximo para pausar ou parar
+ADIANTADO = 45        # segundos de áudio prontos à frente, no máximo
+GUARDAR = 60          # segundos da última fala guardados para "repetir"
+
+PADRAO = {
+    "provedor": "gratis",            # "gratis" ou "elevenlabs"
+    "voz_gratis": "antonio-grave",
+    "voz_eleven": "",
+    "modelo_eleven": "eleven_flash_v2_5",
+    "velocidade": 0.92,
+    "volume": 1.0,
+    "estabilidade": 0.60,
+    "similaridade": 0.80,
+    "estilo": 0.10,
+    "iniciar_ligada": True,
+}
+LIMITES = {"velocidade": (0.7, 1.2), "volume": (0.0, 1.0), "estabilidade": (0.0, 1.0), "similaridade": (0.0, 1.0),
+           "estilo": (0.0, 1.0)}
+# Ajuste de velocidade e estabilidade conforme o assunto
+TONS = {"normal": (0.0, 0.0), "alerta": (0.05, 0.10), "boa": (0.03, -0.08)}
+VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
+    "antonio-grave": ("Antônio grave", "pt-BR-AntonioNeural", "-20Hz"),
+    "antonio-profundo": ("Antônio profundo", "pt-BR-AntonioNeural", "-32Hz"),
+    "antonio": ("Antônio natural", "pt-BR-AntonioNeural", "-4Hz"),
+    "william": ("William, internacional", "en-AU-WilliamMultilingualNeural", "-8Hz"),
+    "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
+}
+AMOSTRA = "Boa noite. Estou à sua disposição. Há um pequeno detalhe que merece sua atenção."
+
+
+class Cancelado(Exception):
+    pass
+
+
+class FalhaVoz(Exception):
+    """Motivo pronto para mostrar e por quantos segundos não vale a pena tentar de novo."""
+    def __init__(self, motivo, espera=0):
+        super().__init__(motivo)
+        self.espera = espera
+
+
+# ---------- Texto: o que se escreve não é igual ao que se fala ----------
+UNIDADES = ("zero um dois três quatro cinco seis sete oito nove dez onze doze treze quatorze quinze dezesseis dezessete "
+            "dezoito dezenove").split()
+DEZENAS = "- - vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
+CENTENAS = "- cento duzentos trezentos quatrocentos quinhentos seiscentos setecentos oitocentos novecentos".split()
+MESES = "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
+LETRAS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ("á bê cê dê é éfe gê agá i jota cá éle ême ene ó pê quê érre ésse tê u vê "
+                                                "dáblio xis ípsilon zê").split()))
+SOLETRAR = {"INSS", "IBGE", "IA", "URL", "API", "EUA", "USB", "IOF", "IPVA", "IPTU", "UFRJ", "CEO", "FGTS"}
+ORDINAIS = ("", "primeir", "segund", "terceir", "quart", "quint", "sext", "sétim", "oitav", "non", "décim")
+
+
+def limpar(texto):
+    """Tira o que não deve ser lido: marcações, links, citações e emojis."""
+    texto = re.sub(r"```.*?```", " ", texto, flags=re.S)
+    texto = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", texto)
+    texto = re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", texto)
+    texto = re.sub(r"(?:https?://|www\.)\S*[^\s.,;:!?)]", "o link", texto)
+    texto = re.sub(r"(?m)^\s*(?:[-*•]|#{1,6}|>)\s+", "", texto)
+    texto = re.sub(r"[*`~|]+|(?<!\w)_+|_+(?!\w)", "", texto)
+    texto = re.sub(r"[\U0001F000-\U0001FAFF\u2190-\u2BFF\uFE0F\u200D\u20E3]", "", texto)
+    texto = texto.replace("·", ",")
+    texto = re.sub(r"(?<![.!?:;,])\s*\n+\s*", ". ", texto.strip())
+    return re.sub(r"\s+([.,;:!?])", r"\1", " ".join(texto.split()))
+
+
+def numero(n, feminino=False):
+    """1743 -> mil setecentos e quarenta e três."""
+    if n < 20:
+        return {1: "uma", 2: "duas"}.get(n, UNIDADES[n]) if feminino else UNIDADES[n]
+    if n < 100:
+        return DEZENAS[n // 10] + (f" e {numero(n % 10, feminino)}" if n % 10 else "")
+    if n < 1000:
+        centena = "cem" if n == 100 else CENTENAS[n // 100]
+        if feminino and n >= 200:
+            centena = centena[:-2] + "as"
+        return centena + (f" e {numero(n % 100, feminino)}" if n % 100 else "")
+    for valor, um, varios in ((10 ** 9, "um bilhão", "bilhões"), (10 ** 6, "um milhão", "milhões"), (1000, "mil", "mil")):
+        if n >= valor:
+            inicio = um if n // valor == 1 else f"{numero(n // valor, feminino and valor == 1000)} {varios}"
+            resto = n % valor
+            if not resto:
+                return inicio
+            return f"{inicio}{' e ' if resto <= 100 or (resto < 1000 and resto % 100 == 0) else ' '}{numero(resto, feminino)}"
+
+
+def ler_numero(escrito, feminino=False):
+    """Aceita 1.743, 13,75 e 42."""
+    inteiro, _, decimal = escrito.partition(",")
+    inteiro = inteiro.replace(".", "")
+    if len(inteiro) > 12 or (len(inteiro) > 1 and inteiro[0] == "0"):
+        return " ".join(UNIDADES[int(d)] for d in inteiro + decimal)
+    texto = numero(int(inteiro), feminino)
+    if decimal:
+        zeros = len(decimal) - len(decimal.lstrip("0"))
+        resto = decimal.lstrip("0")
+        texto += " vírgula " + " ".join(["zero"] * zeros + ([numero(int(resto))] if resto and len(resto) < 4 else
+                                                           [UNIDADES[int(d)] for d in resto]))
+    return texto
+
+
+def datas(texto):
+    """15/01 -> quinze de janeiro. Sem o ano, o mês precisa ter dois dígitos, para não confundir com 24/7."""
+    def data(achado):
+        dia, mes, ano = int(achado[1]), int(achado[2]), achado[3]
+        if not (1 <= dia <= 31 and 1 <= mes <= 12) or not (ano or len(achado[2]) == 2):
+            return achado[0]
+        return f"{'primeiro' if dia == 1 else numero(dia)} de {MESES[mes - 1]}" + (f" de {numero(int(ano))}" if ano else "")
+    return re.sub(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])", data, texto)
+
+
+def por_extenso(texto):
+    """Escreve números, datas, horas, moedas e siglas como se fala. O modelo Flash da ElevenLabs não faz isso sozinho."""
+    n = r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?"
+
+    def dinheiro(achado):
+        singular, plural = {"R$": ("real", "reais"), "US$": ("dólar", "dólares"), "€": ("euro", "euros")}[achado[1]]
+        valor, grande = achado[2], achado[3]
+        if grande:
+            return f"{ler_numero(valor)} {grande} de {plural}"
+        inteiro, _, centavos = valor.partition(",")
+        if centavos and len(centavos) != 2:
+            return f"{ler_numero(valor)} {plural}"
+        inteiro, centavos = int(inteiro.replace(".", "")), int(centavos or 0)
+        de = "de " if inteiro >= 10 ** 6 and inteiro % 10 ** 6 == 0 else ""
+        partes = [f"{numero(inteiro)} {de}{singular if inteiro == 1 else plural}"] if inteiro or not centavos else []
+        if centavos:
+            partes.append(f"{numero(centavos)} centavo{'s' if centavos > 1 else ''}")
+        return " e ".join(partes)
+
+    def hora(achado):
+        h, m = int(achado[1]), int(achado[2] or 0)
+        if h > 23 or m > 59:
+            return achado[0]
+        horas = f"{numero(h, True)} hora{'s' if h != 1 else ''}"
+        if not m:
+            return horas
+        return f"{numero(h, True)} e {numero(m)}" if m >= 10 else f"{horas} e {numero(m)} minuto{'s' if m > 1 else ''}"
+
+    def ordinal(achado):
+        valor, final = int(achado[1]), "a" if achado[2] == "ª" else "o"
+        return ORDINAIS[valor] + final if 0 < valor <= 10 else numero(valor)
+
+    texto = re.sub(rf"(US\$|R\$|€)\s*({n})(?:\s+(mil|milhão|milhões|bilhão|bilhões|trilhão|trilhões)\b)?", dinheiro, texto)
+    texto = datas(texto)
+    texto = re.sub(r"\b(\d{1,2})(?:h|:)(\d{2})(?:min)?\b", hora, texto)
+    texto = re.sub(r"\b(\d{1,2})()h\b", hora, texto)
+    texto = re.sub(r"\b(\d{1,3})([ºª])", ordinal, texto)
+    texto = re.sub(rf"({n})\s*%", lambda a: ler_numero(a[1]) + " por cento", texto)
+    texto = re.sub(rf"(-?)({n})\s*°(?:\s*C\b)?", lambda a: ("menos " if a[1] else "") + ler_numero(a[2]) +
+                   (" grau" if a[2] == "1" else " graus"), texto)
+    texto = re.sub(rf"({n})(\s*)km/h\b", lambda a: ler_numero(a[1]) + " quilômetros por hora", texto)
+    texto = re.sub(rf"({n})(\s*)km\b", lambda a: ler_numero(a[1]) + " quilômetros", texto)
+    texto = re.sub(rf"(?<![\w.,])({n})(?=\s+(?:horas?|pessoas|vezes|tarefas|notícias|semanas|páginas|fontes)\b)",
+                   lambda a: ler_numero(a[1], True), texto)
+    texto = re.sub(rf"(?<![\w.,])({n})(?!\w)", lambda a: ler_numero(a[1]), texto)
+    return re.sub(r"\b[A-Z]{2,5}\b", lambda a: " ".join(LETRAS[x] for x in a[0]) if a[0] in SOLETRAR
+                  or not set(a[0]) & set("AEIOU") else a[0], texto)
+
+
+def dividir(texto, primeiro=220, demais=420):
+    """Quebra em frases inteiras. O começo é curto, para a fala iniciar logo."""
+    partes, atual = [], ""
+    for frase in re.findall(r".+?(?:[.!?…]+[\"”)]*(?=\s|$)|$)\s*", texto, re.S):
+        while len(frase) > demais:  # frase enorme: corta na última vírgula ou espaço
+            corte = max(frase.rfind(", ", 0, demais), 0) or max(frase.rfind(" ", 0, demais), 0) or demais
+            frase, resto = frase[:corte + 1], frase[corte + 1:]
+            if atual:
+                partes.append(atual.strip())
+            partes.append(frase.strip())
+            atual, frase = "", resto
+        if atual and len(atual) + len(frase) > (demais if partes else primeiro):
+            partes.append(atual.strip())
+            atual = ""
+        atual += frase
+    return [parte for parte in partes + [atual.strip()] if parte]
+
+
+# ---------- Decodificador de MP3 que já vem no Windows ----------
+class Formato(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("tipo", ctypes.c_ushort), ("canais", ctypes.c_ushort), ("taxa", ctypes.c_uint), ("media", ctypes.c_uint),
+                ("bloco", ctypes.c_ushort), ("bits", ctypes.c_ushort), ("extra", ctypes.c_ushort)]
+
+
+class FormatoMp3(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("base", Formato), ("id", ctypes.c_ushort), ("opcoes", ctypes.c_uint), ("bloco", ctypes.c_ushort),
+                ("quadros", ctypes.c_ushort), ("atraso", ctypes.c_ushort)]
+
+
+class Cabecalho(ctypes.Structure):
+    _fields_ = [("tamanho", ctypes.c_uint), ("situacao", ctypes.c_uint), ("usuario", ctypes.c_size_t),
+                ("origem", ctypes.c_void_p), ("origem_total", ctypes.c_uint), ("origem_usada", ctypes.c_uint),
+                ("origem_usuario", ctypes.c_size_t), ("destino", ctypes.c_void_p), ("destino_total", ctypes.c_uint),
+                ("destino_usado", ctypes.c_uint), ("destino_usuario", ctypes.c_size_t), ("reservado", ctypes.c_uint * 15)]
+
+
+class Mp3:
+    """Converte MP3 (24 kHz, 48 kbps, mono) em PCM aos poucos, conforme chega da internet."""
+    def __init__(self):
+        self.acm = ctypes.WinDLL("msacm32")
+        self.fluxo, self.resto = ctypes.c_void_p(), b""
+        entrada = FormatoMp3(Formato(0x55, 1, TAXA, 6000, 1, 0, 12), 1, 2, 144, 1, 0)
+        saida = Formato(1, 1, TAXA, TAXA * 2, 2, 16, 0)
+        if self.acm.acmStreamOpen(ctypes.byref(self.fluxo), None, ctypes.byref(entrada), ctypes.byref(saida), None, 0, 0, 4):
+            raise FalhaVoz("o Windows não tem o decodificador de MP3", 3600)
+
+    def converter(self, dados):
+        dados = self.resto + dados
+        origem = ctypes.create_string_buffer(dados, len(dados))
+        destino = ctypes.create_string_buffer(len(dados) * 10 + 8192)
+        c = Cabecalho(tamanho=ctypes.sizeof(Cabecalho), origem=ctypes.addressof(origem), origem_total=len(dados),
+                      destino=ctypes.addressof(destino), destino_total=len(destino))
+        if self.acm.acmStreamPrepareHeader(self.fluxo, ctypes.byref(c), 0):
+            raise FalhaVoz("não consegui decodificar o áudio")
+        erro = self.acm.acmStreamConvert(self.fluxo, ctypes.byref(c), 4)
+        pcm, self.resto = destino.raw[:c.destino_usado], dados[c.origem_usada:]
+        self.acm.acmStreamUnprepareHeader(self.fluxo, ctypes.byref(c), 0)
+        if erro:
+            raise FalhaVoz("não consegui decodificar o áudio")
+        return pcm
+
+    def fechar(self):
+        self.acm.acmStreamClose(self.fluxo, 0)
+
+
+# ---------- Provedores ----------
+class Gratis:
+    nome = "Voz gratuita"
+
+    @staticmethod
+    def gerar(texto, config, tom, antes, depois, emitir):
+        import edge_tts  # pesada (14 MB): só carrega quando há algo novo para falar
+        _, voz, altura = VOZES_GRATIS.get(config["voz_gratis"], VOZES_GRATIS[PADRAO["voz_gratis"]])
+        ritmo = round((config["velocidade"] + TONS[tom][0] - 1) * 100)
+
+        async def baixar():
+            decodificador = Mp3()
+            try:
+                fala = edge_tts.Communicate(datas(texto), voz, pitch=altura, rate=f"{ritmo:+d}%", connect_timeout=8,
+                                            receive_timeout=12)
+                async for parte in fala.stream():
+                    if parte["type"] == "audio":
+                        emitir(decodificador.converter(parte["data"]))
+            finally:
+                decodificador.fechar()
+        try:
+            asyncio.run(baixar())
+        except (Cancelado, FalhaVoz):
+            raise
+        except Exception as erro:  # sem internet ou serviço fora do ar
+            raise FalhaVoz(f"sem resposta ({type(erro).__name__})", 20)
+
+
+def chave_eleven():
+    chave = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if chave:
+        return chave
+    try:
+        import win32cred
+        return win32cred.CredRead(CREDENCIAL, win32cred.CRED_TYPE_GENERIC)["CredentialBlob"].decode("utf-16-le").strip()
+    except Exception:
+        return ""
+
+
+def pedir_eleven(caminho, corpo=None, chave=None):
+    """Abre uma resposta da ElevenLabs ou explica por que não deu."""
+    pedido = urllib.request.Request(API + caminho, data=corpo and json.dumps(corpo).encode(), headers={
+        "Content-Type": "application/json", "xi-api-key": chave or chave_eleven()})
+    try:
+        return urllib.request.urlopen(pedido, timeout=10)
+    except urllib.error.HTTPError as erro:
+        detalhe = erro.read(3000).decode("utf-8", "replace").lower()
+        if "quota" in detalhe or "credits" in detalhe:
+            raise FalhaVoz("os créditos do mês acabaram", 6 * 3600)
+        if "missing_permissions" in detalhe:
+            raise FalhaVoz("a chave não tem permissão; crie outra com acesso a Text to Speech e Voices", 86400)
+        if erro.code == 402 or "paid_plan" in detalhe or "free users" in detalhe or "upgrade" in detalhe:
+            raise FalhaVoz("esta voz exige plano pago; escolha uma voz criada por você", 86400)
+        if erro.code in (401, 403):
+            raise FalhaVoz("a chave não foi aceita", 86400)
+        if erro.code in (400, 404, 422):
+            raise FalhaVoz("a voz escolhida não está disponível", 86400)
+        raise FalhaVoz("muitos pedidos ao mesmo tempo" if erro.code == 429 else f"o serviço respondeu com erro {erro.code}", 60)
+    except (OSError, ValueError, http.client.HTTPException):
+        raise FalhaVoz("sem resposta do serviço", 60)
+
+
+class ElevenLabs:
+    nome = "ElevenLabs"
+
+    @staticmethod
+    def gerar(texto, config, tom, antes, depois, emitir):
+        voz = os.environ.get("ELEVENLABS_VOICE_ID", "").strip() or config["voz_eleven"]
+        if not re.fullmatch(r"[A-Za-z0-9]{8,40}", voz):
+            raise FalhaVoz("nenhuma voz foi escolhida", 86400)
+        rapidez, firmeza = TONS[tom]
+        corpo = {"text": por_extenso(texto), "model_id": config["modelo_eleven"], "language_code": "pt",
+                 "voice_settings": {"speed": round(min(1.2, max(0.7, config["velocidade"] + rapidez)), 2),
+                                    "stability": round(min(1, max(0, config["estabilidade"] + firmeza)), 2),
+                                    "similarity_boost": config["similaridade"], "style": config["estilo"]}}
+        if antes:  # o serviço usa o texto vizinho para manter a entonação entre as partes
+            corpo["previous_text"] = antes[-300:]
+        if depois:
+            corpo["next_text"] = depois[:300]
+        with pedir_eleven(f"/v1/text-to-speech/{voz}/stream?output_format=pcm_{TAXA}", corpo) as resposta:
+            sobra = b""
+            while True:
+                try:
+                    dados = resposta.read1(8192)
+                except (OSError, http.client.HTTPException):
+                    raise FalhaVoz("a conexão caiu no meio da fala", 30)
+                if not dados:
+                    return
+                dados = sobra + dados
+                sobra = dados[len(dados) // 2 * 2:]  # cada amostra tem 2 bytes
+                emitir(dados[:len(dados) // 2 * 2])
+
+
+PROVEDORES = {"elevenlabs": ElevenLabs, "gratis": Gratis}
+
+
+def vozes_eleven(chave=None):
+    """Vozes da conta, as masculinas primeiro: [(id, nome, detalhes)]."""
+    with pedir_eleven("/v2/voices?page_size=100", chave=chave) as resposta:
+        vozes = json.load(resposta).get("voices", [])
+    lista = []
+    for item in vozes:
+        rotulos = item.get("labels") or {}
+        detalhes = [str(rotulos[campo]) for campo in ("gender", "age", "accent", "descriptive") if rotulos.get(campo)]
+        lista.append((rotulos.get("gender", "").lower() == "female", item["name"], item["voice_id"],
+                      ", ".join(detalhes + [item.get("category") or ""]).strip(", ")))
+    return [(codigo, nome, detalhes) for _, nome, codigo, detalhes in sorted(lista)]
+
+
+def creditos_eleven(chave=None):
+    """Créditos que restam no mês, ou None se a chave não puder ver."""
+    try:
+        with pedir_eleven("/v1/user/subscription", chave=chave) as resposta:
+            dados = json.load(resposta)
+        return max(0, dados["character_limit"] - dados["character_count"])
+    except (FalhaVoz, KeyError, TypeError, ValueError):
+        return None
+
+
+# ---------- O locutor ----------
+class Locutor:
+    def __init__(self, avisar=print, frases_fixas=()):
+        self.avisar, self.frases_fixas = avisar, frases_fixas
+        self.config = self.carregar()
+        self.ligada = self.config["iniciar_ligada"]
+        self.estado = None       # None, "preparando", "falando" ou "pausada"
+        self.nivel = 0.0         # força do som agora, de 0 a 1, para as animações
+        self.calado = False      # o usuário interrompeu: o resto deste comando fica só por escrito
+        self.parou_em = 0
+        self.vez = 0             # cada fala tem um número; parar muda o número e o áudio velho é jogado fora
+        self.pausada = False
+        self.ultima = None       # (texto, tom, áudio ou None)
+        self.suspensos = {}      # provedor com problema -> até quando não tentar
+        self.medida = {}         # dados da última fala, para diagnóstico
+        self.uma_por_vez = threading.Lock()
+        self.audio = self.sapi = None
+
+    # Preferências
+    @staticmethod
+    def carregar():
+        config = dict(PADRAO)
+        try:
+            with open(ARQUIVO, encoding="utf-8") as arquivo:
+                lido = json.load(arquivo)
+            for campo, valor in lido.items():
+                if campo in LIMITES and isinstance(valor, (int, float)) and math.isfinite(valor):
+                    config[campo] = min(LIMITES[campo][1], max(LIMITES[campo][0], valor))
+                elif campo in config and campo not in LIMITES and type(valor) is type(config[campo]):
+                    config[campo] = valor
+        except (OSError, ValueError, AttributeError):
+            pass
+        return config
+
+    def mudar(self, **novos):
+        """Muda e guarda preferências. O volume vale na hora; o resto, na próxima fala."""
+        config = {**self.config, **novos}
+        for campo, (minimo, maximo) in LIMITES.items():
+            config[campo] = round(min(maximo, max(minimo, config[campo])), 2)
+        self.config = config
+        self.suspensos.clear()
+        with open(ARQUIVO + ".novo", "w", encoding="utf-8") as arquivo:
+            json.dump(config, arquivo, ensure_ascii=False, indent=1)
+        os.replace(ARQUIVO + ".novo", ARQUIVO)
+
+    # Controles: podem ser chamados de qualquer lugar
+    def nova_vez(self):
+        self.calado = False
+
+    def parar(self):
+        """Interrompe na hora, também o que ainda está sendo gerado. Devolve se havia fala."""
+        falando = self.estado is not None
+        self.vez += 1
+        self.pausada = False
+        self.calado = True
+        if falando:
+            self.parou_em = time.time()
+        return falando
+
+    def pausar(self):
+        if self.estado:
+            self.pausada = not self.pausada
+
+    def repetir(self):
+        if not self.ultima:
+            return False
+        texto, tom, audio = self.ultima
+        return self.falar(texto, tom, sempre=True, pronto=audio)
+
+    def falar(self, texto, tom="normal", sempre=False, pronto=None, config=None):
+        """Fala e só volta quando terminar. Devolve False se nada pôde ser falado."""
+        texto = limpar(texto)
+        if not re.search(r"\w", texto) or not (self.ligada or sempre) or self.calado:
+            return True
+        minha = self.vez
+        with self.uma_por_vez:  # nunca duas falas ao mesmo tempo
+            if minha != self.vez:
+                return True  # interrompida enquanto esperava
+            self.estado, self.pausada = "preparando", False
+            try:
+                return self.tocar(texto, tom, minha, pronto, config or dict(self.config), guardar=config is None)
+            finally:
+                self.estado, self.nivel, self.pausada = None, 0.0, False
+
+    def previa(self, **mudancas):
+        """Toca uma amostra com ajustes ainda não salvos. Devolve o motivo se não der."""
+        self.parar()
+        self.calado = False
+        config = {**self.config, **mudancas}
+        self.suspensos.clear()
+        self.medida = {}
+        ok = self.falar(AMOSTRA, sempre=True, config=config)
+        if self.medida.get("falha"):
+            return self.medida["falha"]
+        return "" if ok else "Não consegui tocar a amostra."
+
+    # Geração, em outra linha de execução
+    def arquivo_guardado(self, texto, config, tom):
+        voz = config["voz_eleven"] + config["modelo_eleven"] if config["provedor"] == "elevenlabs" else config["voz_gratis"]
+        chave = json.dumps([voz, VOZES_GRATIS.get(voz), tom, config["velocidade"], config["estabilidade"],
+                            config["similaridade"], config["estilo"], texto])
+        return os.path.join(PASTA_CACHE, hashlib.sha256(chave.encode()).hexdigest()[:20] + ".pcm")
+
+    def gerar(self, texto, tom, minha, config, fila, fim):
+        """Produz o áudio, trocando de provedor se um falhar. O que ninguém conseguiu fica em fim["faltou"]."""
+        ordem = ["elevenlabs", "gratis"] if config["provedor"] == "elevenlabs" else ["gratis"]
+        partes = dividir(texto)
+        emitido = [0]
+
+        def emitir(pcm):
+            if pcm:
+                emitido[0] += 1
+            while True:
+                if minha != self.vez:
+                    raise Cancelado
+                if fila.qsize() * 0.05 < ADIANTADO:  # não gera muito além do que já foi ouvido
+                    break
+                time.sleep(0.05)
+            for i in range(0, len(pcm), BLOCO * 2):
+                fila.put(pcm[i:i + BLOCO * 2])
+        try:
+            for i, parte in enumerate(partes):
+                for nome in ordem:
+                    if self.suspensos.get(nome, 0) > time.time():
+                        continue
+                    antes = emitido[0]
+                    try:
+                        PROVEDORES[nome].gerar(parte, config, tom, " ".join(partes[:i]), " ".join(partes[i + 1:]), emitir)
+                        if emitido[0] == antes:
+                            raise FalhaVoz("não veio áudio", 30)
+                        fim["provedores"].add(nome)
+                        break
+                    except FalhaVoz as erro:
+                        self.suspensos[nome] = time.time() + erro.espera
+                        fim["falha"] = f"{PROVEDORES[nome].nome}: {erro}."
+                        reserva = "Usando a voz gratuita." if nome == "elevenlabs" else "Usando a voz do Windows."
+                        self.avisar(f"({PROVEDORES[nome].nome}: {erro}. {reserva})")
+                        if emitido[0] != antes:
+                            break  # parte já tocada: segue adiante para não repetir
+                else:
+                    fim["faltou"] = " ".join(partes[i:])
+                    return
+        except Cancelado:
+            pass
+        except Exception as erro:
+            fim["falha"] = f"Erro na voz ({type(erro).__name__})."
+            self.avisar(f"({fim['falha']})")
+        finally:
+            fila.put(None)
+
+    def abrir_saida(self):
+        import pyaudio
+        self.audio = self.audio or pyaudio.PyAudio()
+        return self.audio.open(rate=TAXA, channels=1, format=pyaudio.paInt16, output=True, frames_per_buffer=BLOCO)
+
+    def tocar(self, texto, tom, minha, pronto, config, guardar):
+        comeco, fila = time.time(), queue.Queue()
+        fim = {"provedores": set(), "faltou": "", "falha": ""}
+        guardado = self.arquivo_guardado(texto, config, tom) if texto in self.frases_fixas else None
+        if guardado and not pronto:
+            try:
+                with open(guardado, "rb") as arquivo:
+                    pronto = arquivo.read()
+            except OSError:
+                pass
+        if pronto:
+            for i in range(0, len(pronto), BLOCO * 2):
+                fila.put(pronto[i:i + BLOCO * 2])
+            fila.put(None)
+        else:
+            threading.Thread(target=self.gerar, args=(texto, tom, minha, config, fila, fim), daemon=True).start()
+        saida, tocado, tamanho, primeiro, completo = None, [], 0, None, False
+        try:
+            while minha == self.vez:
+                if self.pausada:
+                    self.estado, self.nivel = "pausada", 0.0
+                    time.sleep(0.05)
+                    continue
+                try:
+                    bloco = fila.get(timeout=0.1)
+                except queue.Empty:
+                    self.nivel = 0.0
+                    continue
+                if bloco is None:
+                    completo = True
+                    break
+                if saida is None:
+                    saida = self.abrir_saida()
+                    primeiro = time.time() - comeco
+                self.estado = "falando"
+                if tamanho < GUARDAR * TAXA * 2:
+                    tocado.append(bloco)
+                tamanho += len(bloco)
+                amostras = array.array("h", bloco)
+                self.nivel = min(1.0, max(map(abs, amostras), default=0) / 20000)
+                # No volume do usuário; o quadrado acompanha melhor o ouvido
+                volume = self.config["volume"] ** 2 if guardar else config["volume"] ** 2
+                if volume < 0.999:
+                    amostras = array.array("h", [int(x * volume) for x in amostras])
+                saida.write(amostras.tobytes())
+            if saida and completo:
+                saida.stop_stream()  # espera o final sair na caixa de som
+        except OSError as erro:
+            self.parar()
+            self.calado = False
+            self.avisar(f"(Não consegui usar a saída de som: {erro}.)")
+            return False
+        finally:
+            if saida:
+                saida.close()
+        self.medida = {"primeiro_som": primeiro, "segundos": tamanho / TAXA / 2, **fim}
+        if completo and fim["faltou"] and minha == self.vez:
+            return self.falar_windows(fim["faltou"], minha, config)
+        audio = b"".join(tocado) if completo and tamanho <= GUARDAR * TAXA * 2 and not fim["falha"] else None
+        if guardar:
+            self.ultima = (texto, tom, audio)
+        if guardado and not pronto and audio and fim["provedores"] == {config["provedor"]}:
+            self.guardar_arquivo(guardado, audio)
+        return True
+
+    @staticmethod
+    def guardar_arquivo(caminho, audio):
+        """Só frases fixas vão para o disco. Textos com dados seus, nunca."""
+        try:
+            os.makedirs(PASTA_CACHE, exist_ok=True)
+            with open(caminho + ".novo", "wb") as arquivo:
+                arquivo.write(audio)
+            os.replace(caminho + ".novo", caminho)
+            velhos = sorted((item for item in os.scandir(PASTA_CACHE) if item.name.endswith((".pcm", ".mp3"))),
+                            key=lambda item: item.stat().st_mtime)
+            for item in velhos[:-60]:
+                os.remove(item.path)
+        except OSError:
+            pass
+
+    def falar_windows(self, texto, minha, config):
+        """Último recurso, sem internet."""
+        try:
+            import pythoncom
+            import win32com.client
+            pythoncom.CoInitialize()
+            sapi = win32com.client.Dispatch("SAPI.SpVoice")
+            vozes = sapi.GetVoices("Language=416")  # 416 = português do Brasil
+            if vozes.Count:
+                sapi.Voice = vozes.Item(0)
+            sapi.Rate = round((config["velocidade"] - 1) * 10)
+            sapi.Volume = round(self.config["volume"] ** 2 * 100)
+            sapi.Speak(texto, 1)  # 1 = sem esperar, para dar para interromper
+            pausada = False
+            self.estado = "falando"
+            while not sapi.WaitUntilDone(50) or pausada:
+                self.nivel = 0.0 if pausada else 0.3 + 0.2 * math.sin(time.time() * 9)
+                if minha != self.vez:
+                    if pausada:
+                        sapi.Resume()
+                    sapi.Speak("", 3)  # joga fora o resto
+                    break
+                if pausada != self.pausada:
+                    pausada = self.pausada
+                    self.estado = "pausada" if pausada else "falando"
+                    sapi.Pause() if pausada else sapi.Resume()
+                if pausada:
+                    time.sleep(0.05)
+            return True
+        except Exception as erro:
+            self.avisar(f"(Sem voz agora: {type(erro).__name__}. A resposta continua por escrito.)")
+            return False

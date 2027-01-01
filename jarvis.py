@@ -11,6 +11,7 @@ import json
 import math
 import os
 import queue
+import random
 import re
 import secrets
 import shutil
@@ -45,87 +46,61 @@ except ImportError as erro:
     input("Pressione Enter para sair...")
     raise SystemExit(1)
 
-voz = None
+PASTA = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [PASTA]
+sys.dont_write_bytecode = True
+try:
+    import voz as servico_de_voz
+except ImportError:
+    servico_de_voz = None  # o Jarvis continua funcionando, só que por escrito
 
-
-def criar_voz():
-    import win32com.client
-    nova = win32com.client.Dispatch("SAPI.SpVoice")
-    # Usa uma voz em português, se o Windows tiver uma instalada (416 = pt-BR)
-    vozes_pt = nova.GetVoices("Language=416")
-    if vozes_pt.Count > 0:
-        nova.Voice = vozes_pt.Item(0)
-    return nova
-
-
-# Voz neural masculina; pitch negativo deixa mais grave
-VOZ_NEURAL = "pt-BR-AntonioNeural"
-TOM = "-8Hz"
-VELOCIDADE = "+5%"
-
-
+# Jeitos diferentes de dizer a mesma coisa, para não soar repetitivo
+VARIACOES = {
+    "Sim, senhor?": ("Sim, senhor?", "Pois não?", "Às suas ordens.", "Estou ouvindo."),
+    "Certo.": ("Certo.", "Certamente.", "Pois não.", "Feito."),
+    "Anotado, senhor.": ("Anotado, senhor.", "Está na sua lista.", "Devidamente anotado."),
+    "Ainda não sei fazer isso.": ("Ainda não sei fazer isso.", "Receio que isso ainda esteja fora do meu alcance."),
+    "Até logo, senhor.": ("Até logo, senhor.", "Encerrando os sistemas. Até breve.", "Até a próxima, senhor."),
+}
+SAUDACOES = {"Bom dia": "Bom dia. Estou à sua disposição.", "Boa tarde": "Boa tarde. Estou à sua disposição.",
+             "Boa noite": "Boa noite. Estou à sua disposição."}
 # Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
 # Só elas: textos com dados seus (e-mails, tarefas) nunca ficam guardados.
 FRASES_FIXAS = frozenset((
-    "Sistemas online. Diga Jarvis seguido do comando.", "Sem microfone. Digite os comandos.", "Sim, senhor?", "Certo.", "Anotado, senhor.",
-    "Qual música, senhor?", "Volume ajustado.", "Ainda não sei fazer isso.", "Até logo, senhor.",
-    "Estes são alguns comandos, senhor.", "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube",
-    "Abrindo o Google", "Abrindo o bloco de notas", "Abrindo a calculadora", "Nenhum e-mail novo.",
-    "Sua lista está vazia.", "Você não tem lembretes.", "Não encontrei essa tarefa."))
-PASTA_VOZES = os.path.join(tempfile.gettempdir(), "jarvis_vozes")
+    "Sem microfone. Digite os comandos.", "Qual música, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
+    "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube", "Abrindo o Google", "Abrindo o bloco de notas",
+    "Abrindo a calculadora", "Nenhum e-mail novo.", "Sua lista está vazia.", "Você não tem lembretes.",
+    "Não encontrei essa tarefa.", "Pesquisa interrompida.", *SAUDACOES.values(),
+    *(frase for lista in VARIACOES.values() for frase in lista)))
+locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS) if servico_de_voz else None
 
 
-def tocar_audio(audio):
-    mci = ctypes.windll.winmm.mciSendStringW
-    if mci(f'open "{audio}" type mpegvideo alias fala', None, 0, None):
-        return False
-    try:
-        return mci("play fala wait", None, 0, None) == 0
-    finally:
-        mci("close fala", None, 0, None)
+def saudacao():
+    hora = time.localtime().tm_hour
+    return SAUDACOES["Bom dia" if 5 <= hora < 12 else "Boa tarde" if 12 <= hora < 18 else "Boa noite"]
 
 
-def gerar_audio(texto, audio):
-    import edge_tts  # pesada (14 MB): só carrega quando há algo novo para falar
-    edge_tts.Communicate(texto, VOZ_NEURAL, pitch=TOM, rate=VELOCIDADE).save_sync(audio)
+def variar(texto):
+    return random.choice(VARIACOES.get(texto, (texto,)))
 
 
-def falar_neural(texto):
-    """Fala com a voz neural. Devolve False se não der (sem internet ou sem edge-tts)."""
-    try:
-        if texto in FRASES_FIXAS:
-            chave = hashlib.sha256(f"{VOZ_NEURAL}{TOM}{VELOCIDADE}{texto}".encode()).hexdigest()[:20]
-            audio = os.path.join(PASTA_VOZES, chave + ".mp3")
-            if os.path.exists(audio):
-                if tocar_audio(audio):
-                    return True
-                os.remove(audio)  # arquivo estragado: gera de novo
-            os.makedirs(PASTA_VOZES, exist_ok=True)
-            gerar_audio(texto, audio + ".novo")
-            os.replace(audio + ".novo", audio)
-            return tocar_audio(audio)
-        with tempfile.TemporaryDirectory() as pasta:
-            audio = os.path.join(pasta, "fala.mp3")
-            gerar_audio(texto, audio)
-            return tocar_audio(audio)
-    except Exception as erro:
-        print(f"(voz neural indisponível: {erro})")
-        return False
+def falar_neural(texto, tom="normal"):
+    """Fala e espera terminar. Devolve False se não houver como falar; o texto já está na tela."""
+    return bool(locutor) and locutor.falar(texto, tom)
 
 
 def mostrar_barra(estado, dados=None):
     """Mostra algo na barra do topo da tela. A janela troca esta função ao abrir."""
 
 
-def falar(texto, na_barra=True, escrever=True):
+def falar(texto, na_barra=True, escrever=True, tom="normal"):
+    """Mostra o texto na hora e fala ao mesmo tempo."""
+    texto = variar(texto)
     if escrever:
         print(f"JARVIS: {texto}")
     if na_barra:
         mostrar_barra("fala", texto)
-    if not falar_neural(texto):
-        global voz
-        voz = voz or criar_voz()  # a voz do Windows só é carregada se a neural falhar
-        voz.Speak(texto)
+    falar_neural(texto, tom)
 
 
 def ouvir(reconhecedor, microfone, espera=5):
@@ -142,7 +117,6 @@ def ouvir(reconhecedor, microfone, espera=5):
     return texto.lower()
 
 
-PASTA = os.path.dirname(os.path.abspath(__file__))
 ARQUIVO_EMAIL = os.path.join(PASTA, "email.txt")
 
 
@@ -622,7 +596,7 @@ def avisar_lembretes():
             pass  # sem saída de som, o aviso ainda aparece na barra
         atraso = time.time() - item["quando"] > 120
         hora = f"{datetime.datetime.fromtimestamp(item['quando']):%H:%M}"
-        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False)
+        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False, tom="alerta")
     mostrar_barra("fim")
 
 
@@ -652,6 +626,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "parar a pesquisa  ·  histórico de pesquisas",
+         "repete  ·  fala mais devagar  ·  configurar voz",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
@@ -876,12 +851,47 @@ class Pesquisador:
         while not self.prontas.empty():
             item = self.prontas.get()
             if "erro" in item:
-                falar(item["erro"])
+                falar(item["erro"], tom="alerta")
             else:
                 self.janela.fila_tela.put({"pesquisa": item})
                 mostrar_barra("pesquisa", item)
                 falar(item["resumo"][:350], na_barra=False, escrever=False)
             mostrar_barra("fim")
+
+
+def comando_de_voz(comando):
+    """Trata os pedidos sobre a própria fala. Devolve False se não for com ela."""
+    if not locutor:
+        return False
+    if re.fullmatch(r"(?:par[ae]r?|chega|silêncio|quieto|cal[ae](?: a boca)?|par[ae] de falar)", comando):
+        # A fala já foi interrompida quando o pedido chegou; aqui só evita uma resposta inútil
+        return time.time() - locutor.parou_em < 3 and not (pesquisador and pesquisador.etapa)
+    if comando == "repete a voz nova":  # enviado pela tela de ajustes ao salvar
+        falar("Voz definida. Estou à sua disposição.")
+    elif re.search(r"\bconfigur\w+ (?:a |sua )?voz\b|\b(?:troc|mud)\w+ (?:a |de |sua )?voz\b", comando):
+        pesquisador.janela.fila_tela.put({"abrir": "voz"})
+        falar("Abri as configurações de voz.")
+    elif re.search(r"\bde[sz]\w*(?:lig|ativ)\w+ (?:a |sua )?voz\b", comando):
+        falar("Ficarei em silêncio, apenas por escrito.")
+        locutor.ligada = False
+    elif re.search(r"\b(?:lig|ativ)\w+ (?:a |sua )?voz\b", comando):
+        locutor.ligada = True
+        falar("Voz ativada. É bom poder falar novamente.")
+    elif re.search(r"^(?:repet\w+|repita|(?:fal[ae]|diga|diz) (?:de novo|outra vez|novamente))(?: por favor| isso| a resposta)*$",
+                   comando):
+        if locutor.ultima:
+            mostrar_barra("fala", locutor.ultima[0])
+            locutor.repetir()
+        else:
+            falar("Ainda não disse nada para repetir.")
+    elif achado := re.search(r"^fal[ae]r? (?:um pouco )?mais (devagar|lento|rápido|depressa|alto|baixo)$", comando):
+        campo, passo = {"devagar": ("velocidade", -0.08), "lento": ("velocidade", -0.08), "rápido": ("velocidade", 0.08),
+                        "depressa": ("velocidade", 0.08), "alto": ("volume", 0.15), "baixo": ("volume", -0.15)}[achado[1]]
+        locutor.mudar(**{campo: locutor.config[campo] + passo})
+        falar("Assim está melhor?")
+    else:
+        return False
+    return True
 
 
 def falar_historico():
@@ -939,7 +949,7 @@ def executar(comando):
     lembrar = None if respondendo else re.match(LEMBRAR, comando)
     cancelar = re.search(r"\b(?:cancel\w+|apag\w+|remov\w+|deslig\w+)\b.*\b(lembretes?|timer|temporizador|alarmes?)\b", comando)
 
-    if not respondendo and comando_de_pesquisa(comando):
+    if not respondendo and (comando_de_voz(comando) or comando_de_pesquisa(comando)):
         pass
     elif lembrar:  # antes de cancelar: "me lembra de cancelar o alarme às dez"
         criar_lembrete(lembrar)
@@ -1239,7 +1249,7 @@ def caixa_redonda(tela, x1, y1, x2, y2, raio, **opcoes):
 
 class Barra:
     """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
-    LARGURA, ALTURA = 520, 270
+    LARGURA, ALTURA = 520, 300
     CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda", "pesquisa")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"
@@ -1367,6 +1377,8 @@ class Barra:
             self.tela.coords(item, x - r, y - r, x + r, y + r)
         for i, (item, x, y) in enumerate(self.ondas):
             h = 2 + 5 * abs(((self.passo + i * 7) % 24) - 12) / 12
+            if self.estado == "fala" and locutor and locutor.estado:  # acompanha o som de verdade
+                h = 2 + (h + 4) * locutor.nivel
             self.tela.coords(item, x, y - h, x, y + h)
 
     def pintar_linha(self, x1, x2, altura):
@@ -1489,6 +1501,33 @@ class Botao(tk.Canvas):
         self.create_text(largura / 2, altura / 2, text=texto, fill=self.letra, font=fonte)
 
 
+class Regua(tk.Canvas):
+    """Controle deslizante."""
+    def __init__(self, pai, de, ate, valor):
+        super().__init__(pai, height=26, bg=pai["bg"], highlightthickness=0, cursor="hand2")
+        self.de, self.ate, self.valor = de, ate, valor
+        for evento in ("<Button-1>", "<B1-Motion>"):
+            self.bind(evento, lambda evento: self.mover(evento.x))
+        self.bind("<Configure>", lambda evento: self.pintar())
+
+    def get(self):
+        return self.valor
+
+    def mover(self, x):
+        parte = min(1, max(0, (x - 10) / max(1, self.winfo_width() - 65)))
+        self.valor = round(self.de + parte * (self.ate - self.de))
+        self.pintar()
+
+    def pintar(self):
+        fim = self.winfo_width() - 55
+        x = 10 + (fim - 10) * (self.valor - self.de) / (self.ate - self.de)
+        self.delete("all")
+        self.create_line(10, 13, fim, 13, fill=BOLHA, width=4, capstyle="round")
+        self.create_line(10, 13, x, 13, fill=AZUL, width=4, capstyle="round")
+        self.create_oval(x - 7, 6, x + 7, 20, fill=TEXTO, outline="")
+        self.create_text(fim + 52, 13, text=f"{self.valor}%", anchor="e", fill=APAGADO, font=("Segoe UI", 9))
+
+
 class Janela:
     LATERAL = 270     # largura do painel da esquerda
     MAXIMO = 1120     # em telas grandes o conteúdo fica centralizado, sem esticar
@@ -1510,6 +1549,9 @@ class Janela:
         self.painel_visto = None            # o que o painel mostra agora
         self.conversa_velha = False         # há mensagem nova ainda não desenhada
         self.arcos, self.nucleo = [], None  # partes do reator que se movem
+        self.nivel = 0.0                    # força da voz, suavizada
+        self.fala_vista = ()                # o que a faixa de voz mostra agora
+        self.ultimo_status = "Iniciando..."
 
         self.raiz = tk.Tk()
         self.raiz.withdraw()  # só aparece depois de pronta
@@ -1533,6 +1575,8 @@ class Janela:
         self.status.pack(side="left", pady=(4, 0))
         self.botao_mic = Botao(cabecalho, "Microfone ligado", self.alternar_microfone)
         self.botao_mic.pack(side="right", before=self.status)
+        self.botao_voz = Botao(cabecalho, "Voz ligada", self.alternar_voz)
+        self.botao_voz.pack(side="right", padx=(0, 8), before=self.status)
         self.botao_parar = Botao(cabecalho, "Parar pesquisa", lambda: self.enviar("parar a pesquisa"), letra="#ffb4a8")
         self.parando = False                # se o botão de parar está na tela
         self.links = {}                     # item desenhado na conversa -> o que o clique faz
@@ -1576,6 +1620,22 @@ class Janela:
         atalhos.config(height=30)
         atalhos.bind("<Configure>", arrumar_atalhos)
 
+        # Faixa de voz: mostra a fala em andamento e os controles
+        faixa = tk.Frame(self.direita, bg=FUNDO)
+        faixa.pack(side="bottom", fill="x", pady=(8, 0))
+        self.ondas = tk.Canvas(faixa, width=34, height=28, bg=FUNDO, highlightthickness=0)
+        self.ondas.pack(side="left")
+        self.riscos = [self.ondas.create_line(4 + i * 6, 13, 4 + i * 6, 15, fill=AZUL, width=3) for i in range(5)]
+        self.rotulo_voz = tk.Label(faixa, text="", anchor="w", font=("Segoe UI", 9), fg=APAGADO, bg=FUNDO)
+        self.rotulo_voz.pack(side="left", padx=(4, 0))
+        ajustes = Botao(faixa, "Ajustar voz", self.configurar_voz, altura=28)
+        ajustes.pack(side="right")
+        self.botao_repetir = Botao(faixa, "Repetir", lambda: self.enviar("repete"), altura=28)
+        self.botao_repetir.pack(side="right", padx=(0, 6))
+        self.botao_pausar = Botao(faixa, "Pausar fala", lambda: locutor and locutor.pausar(), altura=28)
+        self.botao_calar = Botao(faixa, "Parar fala", lambda: locutor and locutor.parar(), altura=28, letra="#ffb4a8")
+        self.raiz.bind("<Escape>", lambda evento: locutor and locutor.parar())
+
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
         self.conversa.pack(fill="both", expand=True)
         self.conversa.bind("<Configure>", lambda evento: self.desenhar_conversa())
@@ -1590,6 +1650,7 @@ class Janela:
             icone = criar_icone()
         self.raiz.iconbitmap(icone)
         self.escurecer_titulo()
+        self.mostrar_voz_ligada()
         self.raiz.deiconify()
         self.bandeja = Bandeja(self, icone)
         self.barra = Barra(self.raiz, self.mostrar)
@@ -1641,7 +1702,21 @@ class Janela:
         self.botao_mic.mudar("Microfone ligado" if self.ouvindo else "Microfone desligado",
                              TEXTO if self.ouvindo else APAGADO)
 
+    def alternar_voz(self):
+        if not locutor:
+            return
+        locutor.ligada = not locutor.ligada
+        if not locutor.ligada:
+            locutor.parar()
+        self.mostrar_voz_ligada()
+
+    def mostrar_voz_ligada(self):
+        ligada = bool(locutor and locutor.ligada)
+        self.botao_voz.mudar("Voz ligada" if ligada else "Voz desligada", TEXTO if ligada else APAGADO)
+
     def enviar(self, comando):
+        if locutor:
+            locutor.parar()  # um pedido novo interrompe a resposta antiga
         self.fila_comandos.put(comando)
 
     def pedir(self, texto):
@@ -1661,7 +1736,35 @@ class Janela:
     def flush(self):
         pass
 
+    def acompanhar_voz(self):
+        """Mostra o que a voz está fazendo. Chamada o tempo todo; só redesenha o que mudou."""
+        if not locutor:
+            return
+        estado = locutor.estado
+        visto = estado, locutor.ligada, bool(locutor.ultima)
+        if visto != self.fala_vista:
+            self.fala_vista = visto
+            self.rotulo_voz.config(text={"preparando": "Preparando a voz...", "falando": "Falando", "pausada": "Fala pausada"}.get(
+                estado, "Pronto para falar" if locutor.ligada else "Respondendo só por escrito"),
+                fg=AZUL if estado else APAGADO)
+            self.botao_pausar.mudar("Continuar fala" if estado == "pausada" else "Pausar fala")
+            for botao in (self.botao_calar, self.botao_pausar, self.botao_repetir):
+                botao.pack_forget()
+            for botao in (self.botao_calar, self.botao_pausar) if estado else (self.botao_repetir,) if locutor.ultima else ():
+                botao.pack(side="right", padx=(0, 6))
+            self.mostrar_voz_ligada()
+            self.mudar_status(self.ultimo_status)
+            for i, risco in enumerate(self.riscos):
+                self.ondas.coords(risco, 4 + i * 6, 13, 4 + i * 6, 15)
+        if estado == "falando":
+            for i, risco in enumerate(self.riscos):
+                h = 1 + 12 * locutor.nivel * (0.55 + 0.45 * math.sin(self.passo * 0.9 + i * 1.7))
+                self.ondas.coords(risco, 4 + i * 6, 14 - h, 4 + i * 6, 14 + h)
+
     def mudar_status(self, texto):
+        self.ultimo_status = texto
+        if locutor and locutor.estado in ("falando", "pausada") and not (pesquisador and pesquisador.etapa):
+            texto = "Falando..." if locutor.estado == "falando" else "Fala pausada"
         self.status.config(text=texto)
         cor = "#3ddc97" if texto.startswith("Ouvindo") else APAGADO if "desligado" in texto else AZUL
         self.ponto.itemconfig(self.luz, fill=cor)
@@ -1696,7 +1799,7 @@ class Janela:
                 return
             if isinstance(item, dict):
                 if "abrir" in item:
-                    self.configurar()
+                    self.configurar_voz() if item["abrir"] == "voz" else self.configurar()
                 else:
                     self.mensagens.append(next(iter(item.items())))
                     self.conversa_velha = True
@@ -1719,6 +1822,7 @@ class Janela:
             if self.conversa_velha:
                 self.conversa_velha = False
                 self.desenhar_conversa()
+            self.acompanhar_voz()
             self.desenhar()
         self.raiz.after(60, self.atualizar)
 
@@ -1890,6 +1994,134 @@ class Janela:
         gemini.focus_set()
         return topo
 
+    def configurar_voz(self):
+        """Escolha da voz, com amostra antes de salvar."""
+        if not locutor:
+            print("(Falta o arquivo voz.py. Feche e abra o Jarvis para baixar.)")
+            return None
+        self.mostrar()
+        config, resultado, vozes = locutor.config, queue.Queue(), []
+        topo = tk.Toplevel(self.raiz, bg=FUNDO, padx=24, pady=18)
+        topo.title("Voz do Jarvis")
+        topo.transient(self.raiz)
+        topo.resizable(False, False)
+
+        def escrever(texto, cor=APAGADO, tamanho=9, estilo="normal", espaco=(0, 4)):
+            rotulo = tk.Label(topo, text=texto, fg=cor, bg=FUNDO, font=("Segoe UI", tamanho, estilo), justify="left", anchor="w",
+                              wraplength=430)
+            rotulo.pack(fill="x", pady=espaco)
+            return rotulo
+
+        escrever("Voz do Jarvis", TEXTO, 14, "bold")
+        lista = tk.Listbox(topo, height=7, bg=PAINEL, fg=TEXTO, selectbackground=BOLHA, selectforeground=TEXTO, relief="flat",
+                           highlightthickness=0, font=("Segoe UI", 10), activestyle="none", exportselection=False)
+        lista.pack(fill="x", pady=(2, 8))
+
+        def controle(titulo, campo, de, ate):
+            linha = tk.Frame(topo, bg=FUNDO)
+            linha.pack(fill="x", pady=2)
+            tk.Label(linha, text=titulo, width=11, anchor="w", fg=TEXTO, bg=FUNDO, font=("Segoe UI", 10)).pack(side="left")
+            escala = Regua(linha, de, ate, round(config[campo] * 100))
+            escala.pack(side="left", fill="x", expand=True)
+            return escala
+        velocidade = controle("Velocidade", "velocidade", 70, 120)
+        volume = controle("Volume", "volume", 0, 100)
+        ligada = tk.BooleanVar(topo, config["iniciar_ligada"])
+        tk.Checkbutton(topo, text="Abrir o Jarvis com a voz ligada", variable=ligada, bg=FUNDO, fg=TEXTO, selectcolor=PAINEL,
+                       activebackground=FUNDO, activeforeground=TEXTO, font=("Segoe UI", 10), anchor="w", bd=0,
+                       highlightthickness=0).pack(fill="x", pady=(4, 8))
+
+        escrever("ElevenLabs (opcional)", AZUL, 10, "bold")
+        escrever("No plano grátis, só funcionam pela API as vozes criadas por você, com cerca de 20 minutos de fala por mês. Sem "
+                 "créditos, o Jarvis usa a voz gratuita.")
+        linha = tk.Frame(topo, bg=FUNDO)
+        linha.pack(fill="x")
+        chave = tk.Entry(linha, show="•", bg=PAINEL, fg=TEXTO, insertbackground=AZUL, relief="flat", font=("Segoe UI", 11))
+        chave.pack(side="left", ipady=5, fill="x", expand=True)
+        Botao(linha, "Conectar", lambda: conectar(chave.get().strip()), altura=32).pack(side="right", padx=(8, 0))
+        Botao(linha, "Criar chave", lambda: webbrowser.open("https://elevenlabs.io/app/settings/api-keys"),
+              altura=32).pack(side="right", padx=(8, 0))
+        situacao = escrever("", AZUL, espaco=(10, 6))
+
+        def preencher(da_conta=()):
+            """A voz em uso começa marcada."""
+            vozes[:] = [("gratis", codigo, f"{item[0]}  (gratuita)") for codigo, item in servico_de_voz.VOZES_GRATIS.items()]
+            vozes.extend(("elevenlabs", codigo, f"{nome}  (ElevenLabs: {detalhes})") for codigo, nome, detalhes in da_conta)
+            atual = config["provedor"], config["voz_eleven" if config["provedor"] == "elevenlabs" else "voz_gratis"]
+            if atual not in [item[:2] for item in vozes]:
+                vozes.append((*atual, "Voz atual da ElevenLabs"))
+            lista.delete(0, "end")
+            for item in vozes:
+                lista.insert("end", "  " + item[2])
+            indice = [item[:2] for item in vozes].index(atual)
+            lista.selection_set(indice)
+            lista.see(indice)
+
+        def escolhas():
+            provedor, codigo, _ = vozes[(lista.curselection() or (0,))[0]]
+            return {"provedor": provedor, "voz_eleven" if provedor == "elevenlabs" else "voz_gratis": codigo,
+                    "velocidade": velocidade.get() / 100, "volume": volume.get() / 100}
+
+        def em_segundo_plano(aviso, tarefa):
+            situacao.config(text=aviso, fg=AZUL)
+            threading.Thread(target=lambda: resultado.put(tarefa()), daemon=True).start()
+
+        def buscar(nova):
+            try:
+                achadas = servico_de_voz.vozes_eleven(nova or None)
+                restam = servico_de_voz.creditos_eleven(nova or None)
+            except servico_de_voz.FalhaVoz as erro:
+                return f"ElevenLabs: {erro}.", True, None
+            except Exception as erro:
+                return f"ElevenLabs: resposta inesperada ({type(erro).__name__}).", True, None
+            if nova:  # só guarda depois de o serviço aceitar
+                win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": servico_de_voz.CREDENCIAL,
+                                     "UserName": "Jarvis", "CredentialBlob": nova,
+                                     "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE})
+            creditos = "" if restam is None else f" Restam {restam} créditos neste mês."
+            return f"Conectado: {len(achadas)} vozes na sua conta.{creditos}", False, achadas
+
+        def conectar(nova):
+            if not nova and not servico_de_voz.chave_eleven():
+                situacao.config(text="Cole a chave primeiro.", fg="#ffb4a8")
+                return
+            chave.delete(0, "end")
+            em_segundo_plano("Conectando...", lambda: buscar(nova))
+
+        def ouvir_amostra():
+            mudancas = escolhas()
+
+            def tocar():
+                erro = locutor.previa(**mudancas)
+                return erro or "Gostou? Clique em Salvar.", bool(erro), None
+            em_segundo_plano("Tocando a amostra...", tocar)
+
+        def salvar():
+            locutor.parar()
+            locutor.mudar(**escolhas(), iniciar_ligada=ligada.get())
+            topo.destroy()
+            self.enviar("repete a voz nova")
+
+        def esperar():
+            if not topo.winfo_exists():
+                return
+            while not resultado.empty():
+                texto, ruim, achadas = resultado.get()
+                situacao.config(text=texto, fg="#ffb4a8" if ruim else "#3ddc97")
+                if achadas is not None:
+                    preencher(achadas)
+            topo.after(150, esperar)
+
+        botoes = tk.Frame(topo, bg=FUNDO)
+        botoes.pack(fill="x")
+        Botao(botoes, "Salvar", salvar, cor=AZUL, letra=FUNDO).pack(side="right")
+        Botao(botoes, "Ouvir amostra", ouvir_amostra).pack(side="right", padx=(0, 8))
+        preencher()
+        esperar()
+        if servico_de_voz.chave_eleven():
+            conectar("")
+        return topo
+
     def desenhar(self):
         """Painel lateral: o reator se move sempre; o resto muda uma vez por segundo."""
         self.passo += 1
@@ -1912,6 +2144,9 @@ class Janela:
         for i, arco in enumerate(self.arcos):
             c.itemconfig(arco, start=self.passo * 3 + i * 36)
         pulso = 19 + abs((self.passo % 30) - 15) / 3
+        if locutor and locutor.estado == "falando":  # acompanha a voz
+            self.nivel += (locutor.nivel - self.nivel) * 0.5
+            pulso = 17 + 14 * self.nivel
         c.coords(self.nucleo, x - pulso, y - pulso, x + pulso, y + pulso)
 
     def desenhar_painel(self):
@@ -1998,7 +2233,8 @@ def trabalhar(janela):
             microfone.__enter__()
             status("Ajustando o microfone, fique em silêncio...")
             reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
-            falar("Sistemas online. Diga Jarvis seguido do comando.")
+            falar(saudacao())
+            print('(Diga "Jarvis" seguido do comando.)')
         except (OSError, AttributeError):
             microfone = None
             falar("Sem microfone. Digite os comandos.")
@@ -2006,6 +2242,8 @@ def trabalhar(janela):
 
         ativo = True
         while ativo:
+            if locutor:
+                locutor.nova_vez()
             avisar_lembretes()
             pesquisador.falar_prontas()
             try:
@@ -2034,6 +2272,8 @@ def trabalhar(janela):
                 else:
                     continue
             if comando:
+                if locutor:
+                    locutor.nova_vez()
                 status("Processando...")
                 mostrar_barra("pensando", comando)
                 ativo = executar(comando)
@@ -2077,6 +2317,8 @@ def main():
         janela.atualizar()
         janela.raiz.mainloop()
     finally:
+        if locutor:
+            locutor.parar()
         pesquisador.parar()
         janela.bandeja.encerrar()
         sys.stdout = saida
