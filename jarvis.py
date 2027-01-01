@@ -3436,6 +3436,7 @@ TEM_COMANDO = (r"(?:(?:lista de |minhas )?tarefas|(?:meus )?lembretes|noticias|c
 APELIDOS = ((r"\bgta\b", "grand theft auto"), (r"\b(?:cs go|csgo|cs)\b", "counter strike"), (r"\bcs2\b", "counter strike 2"),
             (r"\b(?:fifa|ea fc)\b", "ea sports fc"), (r"\b(?:v|cinco)\b", "5"), (r"\bdois\b", "2"), (r"\bjogo da epic\b", "epic games"),
             # O microfone costuma entender errado
+            (r"^(?:(?:o|a) )?(?:cla?u?o?de?|cloud[ei]?|claud(?:e|i|io|ia|inho|inha)|clau|clo[dt]e?|clouds|klaud[ei]?|glaude|cl[oa]ud(?:e)? (?:ai|ia|code|desktop|da anthropic))$", "claude"),
             (r"\b(?:e?stim|istim|estime|stime|i?steem|ste?en|istem|is tim|es tim)\b", "steam"),
             (r"\b(?:e pic|epi[ck]?|epic[oa]?s?|ipic)(?: (?:games?|gueimes?|geims?))?\b", "epic games"),
             (r"\b(?:ubi|iubi|yubi|u bi|obi|ob|ub) ?(?:soft|softe|sofit)\b|\b(?:u ?play|ubi)\b", "ubisoft"),
@@ -3505,8 +3506,13 @@ def achar_programa(nome, lista):
     return melhor
 
 
+CHAMAR_CLAUDE = re.compile(r"\b(?:cham(?:a|ar|e)) (?:(?:o|a|meu|minha) )*(?P<nome>clau\w+|clou\w+|cláu\w+)(?P<fim>(?: (?:ai|ia|aí|pra mim|para mim|por favor|agora))*)$")
+
+
 def comando_de_abrir(comando):
     """"Abre o Rocket League". Só abre o que tem atalho no computador. Devolve False se não for com ele."""
+    if not re.search(r"\bnão\b|\bme cham", comando):
+        comando = CHAMAR_CLAUDE.sub("abre o claude", comando)
     achado, certeza = ABRIR.match(comando), False
     if not achado and not re.search(PERGUNTA, comando):
         achado, certeza = ABRIR_NO_MEIO.match(comando) or ENTRAR.match(comando), True
