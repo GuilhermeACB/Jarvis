@@ -2091,11 +2091,38 @@ def mesma_hora(item, texto, agora):
     return bool(citado) and (citado.hour % 12, citado.minute) == (dele.hour % 12, dele.minute)
 
 
+_HORA_DITA = {nome: numero for numero, nomes in enumerate(("zero", "uma", "duas", "três", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "quatorze|catorze", "quinze", "dezesseis", "dezessete",
+              "dezoito", "dezenove", "vinte", "vinte e uma", "vinte e duas", "vinte e três")) for nome in nomes.split("|")}
+_MINUTO_DITO = {**{nome: numero for nome, numero in _HORA_DITA.items() if 5 <= numero <= 20}, "vinte e cinco": 25, "trinta": 30, "trinta e cinco": 35, "quarenta": 40, "quarenta e cinco": 45, "cinquenta": 50, "cinquenta e cinco": 55}
+_opcoes = lambda nomes: "|".join(sorted(nomes, key=len, reverse=True))
+HORA_E_MINUTO = re.compile(rf"\b(?P<antes>às|as|pras|para as|pra as|das|até as|dá) (?P<h>\d{{1,2}}|{_opcoes(_HORA_DITA)})(?: horas?)? e (?P<m>[0-5]?\d|{_opcoes(_MINUTO_DITO)})(?: minutos?)?\b(?! (?:horas?|dias?|vezes))")
+TANTO_PRAS = re.compile(rf"(?<!de )(?<!das )(?<!às )(?:\b(?:às|pras|para as|pra as) )?\b(?P<m>5|10|15|20|25|cinco|dez|quinze|vinte|vinte e cinco)(?: minutos?)? (?:pras|para as|pra as|para|pra) (?P<h>\d{{1,2}}|{_opcoes(_HORA_DITA)})\b(?! ?(?:minutos|dias|pessoas))")
+
+
+def horas_ditas(comando):
+    """"Pras dez e quinze" vira "às 10:15", e "quinze pras oito" vira "às 7:45"."""
+    valor = lambda texto, tabela: int(texto) if texto.isdigit() else tabela[texto]
+
+    def juntas(achado):
+        hora, minuto = valor(achado["h"], _HORA_DITA), valor(achado["m"], _MINUTO_DITO)
+        return f"{'das' if achado['antes'] == 'das' else 'às'} {hora}:{minuto:02d}" if hora < 24 else achado[0]
+
+    def faltando(achado):
+        hora, minuto = valor(achado["h"], _HORA_DITA), valor(achado["m"], _MINUTO_DITO)
+        return f"às {(hora - 1) % 24 or 12}:{60 - minuto:02d}" if 0 < hora < 24 else achado[0]
+    comando = HORA_E_MINUTO.sub(juntas, comando)
+    if re.search(r"\b(?:alarme|despert\w+|acord\w+|lembr\w+|avis\w+)\b", comando) and not re.search(r"\b(?:mud|troc|pass|alter|adiant|atras)\w*", comando):
+        comando = TANTO_PRAS.sub(faltando, comando)
+    if re.search(r"\b(?:acord\w+|alarme|despert\w+)\b", comando) and not re.search(r"\d|\b(?:às|horas?|minutos?)\b", comando):
+        comando = re.sub(r"\b(?:bem )?(?:cedo|cedinho)\b", "às 7 da manhã", comando)
+    return comando
+
+
 def comando_de_alarme(comando):
     """Cria, troca ou mostra alarmes, timers e lembretes. Devolve False se não for com ele."""
     global esperando_horario
     esperava, esperando_horario = esperando_horario, None
-    comando = " ".join(re.sub(r"\b(?:por favor|(?:para|pra) mim)\b", " ", comando).split())
+    comando = horas_ditas(" ".join(re.sub(r"\b(?:por favor|(?:para|pra) mim)\b", " ", comando).split()))
     agora = datetime.datetime.now()
     if re.search(ANOTAR, comando) or (re.search(PERGUNTA, comando) and not re.search(DO_JARVIS, comando)):
         return False
@@ -5234,6 +5261,9 @@ def esperar_programa(antes, limite=6):
     return False
 
 
+NA_PLAYLIST = re.compile(_POLIDO + r"(?:adicion|coloc|bot|põe|salv|guard)\w* (?:essa|esta|a|essa aí) ?(?:música )?(?:n[ao]|em|pra|para) (?:a |minha |uma )*playlist\b.*")
+
+
 def comando_do_dia_a_dia(comando):
     """Jeitos curtos de pedir e coisas do dia a dia. Devolve False se não for com ele."""
     comando = " ".join(comando.split()).strip(" .,!?")
@@ -5241,7 +5271,9 @@ def comando_do_dia_a_dia(comando):
         if padrao.fullmatch(comando):
             executar_um(certo)
             return True
-    if re.fullmatch(_POLIDO + r"quanto tempo (?:ainda )?falta", comando):
+    if NA_PLAYLIST.fullmatch(comando):
+        falar("Colocar em playlist eu ainda não faço. Posso salvar nas suas curtidas: diga, curte essa música.")
+    elif re.fullmatch(_POLIDO + r"quanto tempo (?:ainda )?falta", comando):
         executar_um("quanto falta pro " + ("timer" if any(item.get("tipo") == "timer" for item in ler_lembretes()) else "alarme"))
     elif TIRAR_SOM.fullmatch(comando) and not pede_energia(comando):
         apertar(win32con.VK_VOLUME_UP)  # aumentar sempre tira do mudo; assim o toque seguinte sempre põe no mudo
@@ -5311,6 +5343,8 @@ def separar_pedidos(comando):
     if re.search(r"\babr\w+ (?:o )?spotify,? (?:e|depois)\b", comando):
         return [comando]  # "abre o Spotify e toca X" já é um pedido só de música
     inicio = re.match(_POLIDO + _ORDEM + r" \w", comando)
+    if re.match(_POLIDO + r"(?:par(?:a|ar|e)|paus(?:a|ar|e)|pul(?:a|ar|e)) (?:a |o |essa |de )?\w+", comando):
+        inicio = True
     partes = [parte.strip(" ,") for parte in SEPARAR_PEDIDOS.split(comando)] if inicio else [comando]
     return partes if 1 < len(partes) <= 4 else [comando]
 
@@ -5351,6 +5385,10 @@ def executar(comando):
 
 def executar_um(comando):
     """Executa um comando. Devolve False quando for para encerrar."""
+    if re.fullmatch(_POLIDO + r"(?:(?:fech|deslig|encerr)\w* (?:você|tu|o jarvis)|se (?:fech|deslig|encerr)\w*)(?: (?:por favor|aí|agora|jarvis))*", comando):
+        comando = "desligar"
+    if re.fullmatch(_POLIDO + r"(?:apag|esque[cç])\w* (?:tudo )?(?:o )?que (?:você )?sabe (?:de|sobre) mim", comando):
+        comando = "esquece tudo sobre mim"
     comando = re.sub(r"\bme despert(?:a|e|ar)\b", "me acorda", re.sub(r"\bda matina\b", "da manhã", comando))
     comando = re.sub(r"\b(?:bota|botar|bote|coloca|colocar|coloque|põe) ((?:o |a )?.+?) (?:pra|para) (?:rodar|abrir)\b", r"abre \1", comando)
     comando = re.sub(r"^((?:.* )?(?:bota|botar|bote|coloca|colocar|coloque|põe) .+?) (?:pra|para) tocar$", r"\1", comando)
@@ -5443,7 +5481,7 @@ def executar_um(comando):
         falar_tarefas()
     elif re.search(r"\b(?:notícias?|manchetes?)\b", comando):
         falar_noticias(comando)
-    elif re.search(PEDIDO_CLIMA, comando):
+    elif re.search(PEDIDO_CLIMA, comando) and not re.search(r"\b(?:pc|computador|notebook|placa|processador|cpu|gpu|celular|jogo)\b", comando):
         falar_clima(comando)
     elif "spotify" in comando:
         abrir_app("spotify:", "https://open.spotify.com")
