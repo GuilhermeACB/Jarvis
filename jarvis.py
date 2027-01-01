@@ -2620,12 +2620,64 @@ def salvar_historico(lista):
 
 
 # (o que a ordem faz, o que a pessoa precisa ter dito)
-DELICADO = ((r"\b(?:fech|forç|encerr)\w*", r"\b(?:fech|forç|encerr|sai|mata|matar|derrub|some|sum|tir|desl)\w*"),
+SO_TEXTO = re.compile(r"(?:digita|anota|me lembra de|coloca .+ na lista) ")  # "me lembra de desligar o fogão" não desliga nada
+DELICADO = ((r"^digita ", r"\b(?:digit|escrev)\w*"),
+            (r"\b(?:fech|forç|encerr)\w*", r"\b(?:fech|forç|encerr|sai|mata|matar|derrub|some|sum|tir|desl)\w*"),
             (r"\b(?:deslig|reinici|suspend|dormir|bloque)\w*", r"\b(?:deslig|reinici|suspend|dormir|bloque|trav|desativ|apag|tir)\w*"),
             (r"\b(?:apag|limp|esquec|esqueç|zer|exclu|delet|cancel|remov|tir)\w*", r"\b(?:apag|limp|esquec|esqueç|zer|exclu|delet|cancel|remov|tir|desmarc|sem|para|pare|desist|comprei|não)\w*"),
             (r"\b(?:marc\w+ .*lid[oa]s?|curt\w+|descurt\w+)", r"\b(?:lid[oa]s?|curt|descurt|salv|gost|amei|favorit|like)\w*"))
 # Sair do Jarvis, e-mail em massa sem a palavra, e endereço de site dito pela IA
 NUNCA_PELA_IA = re.compile(r"^(?:jarvis )?(?:sair|desligar|encerrar|tchau)$|\bponto (?:com|net|org|br)\b|\w\.\w{2,}|https?:|\btudo sobre mim\b", re.I)
+
+
+def para_falar(texto, limite=900):
+    """O que é lido em voz alta. Se for comprido, para no fim de uma frase, e não no meio."""
+    if len(texto) <= limite:
+        return texto
+    corte = max(texto.rfind(fim, 0, limite) for fim in (". ", "! ", "? "))
+    return texto[:corte + 1] if corte > limite // 3 else texto[:limite].rsplit(" ", 1)[0]
+
+
+# Os últimos pedidos que o Jarvis executou, só na memória: "agora fecha ela", "faz de novo"
+feitos = collections.deque(maxlen=8)
+PARTICULAR = re.compile(r"\b(?:e-?mails?|lembr\w+|anot\w+|tarefas?|listas?|digit\w+|senha|escrev\w+|esque[cç]\w+|acord\w+|memórias?)\b")
+USA_ESTADO = re.compile(r"\b(?:abert[oa]s?|abr\w+|fech\w+|encerr\w+|minimi\w+|maximi\w+|jogos?|programas?|aplicativos?|pc|computador|el[ea]s?|isso|tudo|resto|outr[oa]s?|de novo|outra vez|volume|abaix\w+|aument\w+|alto|baixo|som|trav\w+|lent[oa])\b", re.I)
+SOBRE_ELE = re.compile(r"(?P<acao>(?:fech|minimiz|maximiz|abr|encerr)\w*) (?P<quem>el[ea]|o mesmo)(?P<fim>(?: (?:de novo|agora|aí|já|por favor|também|pra mim|outra vez))*)")
+
+
+def programas_na_tela():
+    """Só os nomes dos programas abertos; títulos de janela podem ter coisa particular."""
+    nomes = {}
+    for opcoes, grupo, _ in janelas_abertas():
+        nomes.setdefault(grupo, re.sub(r"[™®©]", "", "Explorador de Arquivos" if "pasta" in opcoes else opcoes[-1]).strip())
+    return list(dict.fromkeys(nomes.values()))[:15]
+
+
+def estado_para_ia(pergunta):
+    """O que a IA precisa saber do computador, só quando o pedido parece ser sobre ele."""
+    if not USA_ESTADO.search(pergunta):
+        return ""
+    linhas = []
+    try:
+        if abertos := programas_na_tela():
+            linhas.append("Programas abertos: " + ", ".join(abertos))
+    except Exception:
+        pass  # sem isso ele só entende um pouco menos
+    recentes = [comando for quando, comando in list(feitos) if time.time() - quando < 900]
+    if recentes:
+        linhas.append("Últimos pedidos já executados, do mais antigo ao mais novo: " + "; ".join(recentes))
+    return "\n".join(linhas)
+
+
+def trocar_ele(comando):
+    """"Fecha ela", logo depois de "abre a Steam", é "fecha a Steam"."""
+    achado = SOBRE_ELE.fullmatch(comando.strip(" .,!?"))
+    if not achado:
+        return comando
+    for quando, feito in reversed(list(feitos)):
+        if time.time() - quando < 900 and (alvo := re.match(r"(?:.* )?(?:abr|fech|minimiz|maximiz|encerr)\w* (?P<nome>(?:[oa] )?\w.*)$", feito)) and not SOBRE_ELE.fullmatch(feito):
+            return f"{achado['acao']} {alvo['nome']}"
+    return comando
 
 
 class Pesquisador:
@@ -2676,7 +2728,7 @@ class Pesquisador:
             self.entregar({**guardada, "cache": True})
             return
         contexto = [{"pergunta": item.get("entendido") or item["pergunta"], "resposta": item["texto"]} for item in self.sessao
-                    if time.time() - item["quando"] < 1800][-4:]
+                    if time.time() - item["quando"] < 1800][-10:]
         with self.trava:
             self.numero += 1
             numero, self.etapa = self.numero, "Analisando o erro..." if diagnostico else "Pensando..."
@@ -2806,7 +2858,7 @@ class Pesquisador:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
                                           "outras": ouvidas["outras"] if self.falado and ouvidas["frase"] and ouvidas["frase"] in pergunta.lower() else [],
                                           "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": lembradas,
-                                          "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
+                                          "estado": estado_para_ia(pergunta), "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
                 if recado["tipo"] == "etapa":
@@ -2814,7 +2866,7 @@ class Pesquisador:
                     mostrar_barra("pensando", recado["texto"])
                 elif recado["tipo"] == "comeco":
                     if locutor:
-                        locutor.preparar(recado["resumo"][:350], pessoal=pessoal)
+                        locutor.preparar(para_falar(recado["resumo"]), pessoal=pessoal)
                 elif recado["tipo"] == "aviso":
                     print(recado["texto"])
                 elif recado["tipo"] == "erro":
@@ -2837,7 +2889,7 @@ class Pesquisador:
                         self.etapa = self.trabalho = None
                     if recado.get("entendido"):
                         self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), recado["entendido"])})
-                    self.prontas.put({"fazer": recado["fazer"], "pergunta": pergunta})
+                    self.prontas.put({"fazer": recado["fazer"], "pergunta": pergunta, "resposta": recado.get("texto")})
                     return
                 elif recado["tipo"] == "resposta":
                     # Entrega já: fechar o navegador e limpar os arquivos pode levar uns segundos
@@ -2869,10 +2921,10 @@ class Pesquisador:
             self.prontas.put({"erro": erro or "A pesquisa foi encerrada sem resposta. Tente de novo."})
 
     def entregar(self, item):
-        self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-4:]
+        self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-10:]
         if locutor:
-            if not locutor.ja_preparada(item["resumo"][:350]):
-                locutor.preparar(item["resumo"][:350], pessoal=bool(item.get("pessoal")))  # a voz já vai sendo gerada enquanto o microfone termina de escutar
+            if not locutor.ja_preparada(para_falar(item["resumo"])):
+                locutor.preparar(para_falar(item["resumo"]), pessoal=bool(item.get("pessoal")))  # a voz já vai sendo gerada enquanto o microfone termina de escutar
         self.prontas.put(item)
 
     def falar_prontas(self):
@@ -2884,22 +2936,38 @@ class Pesquisador:
                 falar(item["erro"], tom="alerta")
             elif "fazer" in item:
                 self.obedecer(item["fazer"], item["pergunta"])
+                if item.get("resposta") and not esperando_sim and not aguardando_musica:
+                    falar(para_falar(item["resposta"]))
             else:
                 self.mostrar_falando(item)
             mostrar_barra("fim")
         return falou
 
-    def obedecer(self, ordem, pergunta):
-        """Executa a ordem que a IA entendeu. O que apaga, fecha ou desliga só vale se a pessoa tiver dito isso."""
-        ordem = ordem.lower().strip()
-        pediu = all(re.search(jeitos, pergunta, re.I) for delicado, jeitos in DELICADO if re.search(delicado, ordem))
-        if not pediu or NUNCA_PELA_IA.search(ordem):
+    def obedecer(self, ordens, pergunta):
+        """Executa as ordens que a IA entendeu. O que apaga, fecha ou desliga só vale se a pessoa tiver dito isso."""
+        ordens = [ordem.strip() if ordem.lower().startswith("digita ") else ordem.lower().strip() for ordem in ([ordens] if isinstance(ordens, str) else ordens)]
+        certas = [ordem for ordem in ordens if not NUNCA_PELA_IA.search(ordem) and all(
+            re.search(jeitos, pergunta, re.I) for delicado, jeitos in (DELICADO[:1] if SO_TEXTO.match(ordem) else DELICADO) if re.search(delicado, ordem))]
+        if not certas:
             falar("Não entendi direito esse pedido. Diga de outro jeito.")
             return
-        print(f"(Entendi como: {ordem})")
+        fechar = [ordem for ordem in certas if re.match(r"(?:fech|encerr)\w+ ", ordem)]
+        if fechar and re.search(r"\b(?:tudo|tod[oa]s|resto|outr[oa]s|menos|exceto|não (?:for|seja|é))\b", pergunta, re.I):
+            # Aqui quem escolheu os programas foi a IA: a pessoa confere antes
+            global esperando_sim
+            falar(f"Posso fechar {juntar([re.sub(r'^.*? (?:[oa]s? )?', '', ordem, count=1) for ordem in fechar])}?")
+            esperando_sim = "fechar", fechar, time.time() + 30
+            return
+        print(f"(Entendi como: {' / '.join(certas)})")
         self.obedecendo = True
         try:
-            executar(ordem)
+            for i, ordem in enumerate(certas):
+                antes = esperando_sim, esperando_tela
+                executar(ordem)
+                if aguardando_musica or montando_modo or (esperando_sim and esperando_sim is not antes[0]) or (esperando_tela and esperando_tela is not antes[1]):
+                    if certas[i + 1:]:
+                        print(f"(Ficou faltando: {' / '.join(certas[i + 1:])})")
+                    break  # ele fez uma pergunta: a resposta vem antes do resto
         finally:
             self.obedecendo = False
 
@@ -2920,7 +2988,7 @@ class Pesquisador:
         limite.daemon = True
         limite.start()
         try:
-            falar_neural(item["resumo"][:350], pessoal=bool(item.get("pessoal")), ao_comecar=mostrar)
+            falar_neural(para_falar(item["resumo"]), pessoal=bool(item.get("pessoal")), ao_comecar=mostrar)
         finally:
             limite.cancel()
             mostrar()
@@ -3514,6 +3582,10 @@ def comando_do_computador(comando):
         if acao == "forçar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             forcar_fechamento(*quando)
             return True
+        if acao == "fechar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            for ordem in quando:
+                executar_um(ordem)
+            return True
         if acao == "esvaziar a lixeira" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             falar("Pronto, lixeira vazia." if esvaziar_lixeira() else "O Windows não deixou esvaziar a lixeira.")
             return True
@@ -3529,7 +3601,7 @@ def comando_do_computador(comando):
                 desligar_computador(acao)
             return True
         if NEGAR.match(comando):
-            falar("Certo, deixei aberto." if acao == "forçar" else f"Certo, não vou {acao}.")
+            falar("Certo, deixei aberto." if acao in ("forçar", "fechar") else f"Certo, não vou {acao}.")
             return True
     if desligamento and (NAO_DESLIGAR.search(comando) or re.fullmatch(r"cancel\w+(?: isso)?|não", comando)):
         acao, desligamento = desligamento["acao"], None
@@ -3714,7 +3786,7 @@ def volume_do_programa(comando):
                                        for titulo in (programa, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", programa))])
         donos, certo = ({item[1]}, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", item[1])) if item else (set(), pedido)
     if not donos:
-        if achado["som"] or acao in ("volume", "som") or achar_programa(pedido, programas()):
+        if achado["som"] or acao in ("volume", "som") or (pedido in ("jogo", "game") and nivel) or achar_programa(pedido, programas()):
             falar(f"{certo[:1].upper() + certo[1:]} não está com som agora.")
             return True
         return False
@@ -5064,8 +5136,11 @@ def executar(comando):
     partes = [comando] if aguardando_musica or montando_modo else separar_pedidos(comando)
     for i, parte in enumerate(partes):
         antes = esperando_sim, esperando_tela
+        parte, numero = trocar_ele(parte), getattr(pesquisador, "numero", 0)
         if executar_um(parte) is False:
             return False
+        if getattr(pesquisador, "numero", 0) == numero and not PARTICULAR.search(parte) and len(parte) < 80 and not antes[0] and not antes[1]:
+            feitos.append((time.time(), parte))
         if i < len(partes) - 1 and (aguardando_musica or montando_modo or (esperando_sim and esperando_sim is not antes[0]) or (esperando_tela and esperando_tela is not antes[1])):
             break  # ele fez uma pergunta: o resto espera um novo pedido, para a resposta não se misturar
     return True
