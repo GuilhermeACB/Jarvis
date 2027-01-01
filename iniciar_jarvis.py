@@ -1,6 +1,7 @@
 # Vira o Jarvis.exe: baixa a versão mais nova do jarvis.py no GitHub e abre o Jarvis.
-# Gerar: py -3.12 -m PyInstaller --onefile --icon jarvis.ico --name Jarvis iniciar_jarvis.py
+# Gerar: py -3.12 -m PyInstaller --onefile --noconsole --icon jarvis.ico --name Jarvis iniciar_jarvis.py
 
+import ctypes
 import os
 import shutil
 import subprocess
@@ -40,18 +41,26 @@ def atualizar():
         print(f"Nao foi possivel atualizar ({erro}). Usando a versao atual.")
 
 
+def avisar(texto):
+    """Sem a janela preta, os erros aparecem numa mensagem do Windows."""
+    ctypes.windll.user32.MessageBoxW(None, texto, "Jarvis", 0x10 | 0x10000)  # ícone de erro, na frente
+
+
 def main():
     atualizar()
     if not os.path.exists(JARVIS):
-        input("jarvis.py nao encontrado. Pressione Enter para sair...")
+        avisar("Não encontrei o jarvis.py e não consegui baixá-lo. Verifique a internet e abra de novo.")
         return
     try:
-        codigo = subprocess.call(["py", "-3.12", JARVIS], cwd=PASTA)
+        # CREATE_NO_WINDOW esconde a janela preta; sem entrada, um input() não trava o programa escondido
+        fim = subprocess.run(["py", "-3.12", JARVIS], cwd=PASTA, creationflags=subprocess.CREATE_NO_WINDOW,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     except OSError as erro:
-        print(f"Nao consegui abrir o Python: {erro}")
-        codigo = 1
-    if codigo != 0:
-        input("O Jarvis fechou com erro. Pressione Enter para sair...")
+        avisar(f"Não consegui abrir o Python 3.12: {erro}")
+        return
+    if fim.returncode != 0:
+        avisar("O Jarvis fechou com erro.\n\n" + fim.stdout.decode("utf-8", "replace").strip()[-800:])
 
 
 if __name__ == "__main__":

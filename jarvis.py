@@ -787,6 +787,9 @@ def criar_icone():
     return caminho
 
 
+ID_WINDOWS = "GuilhermeACB.Jarvis"
+
+
 class Bandeja:
     """Ícone ao lado do relógio. Roda em outra thread e avisa a janela por uma fila."""
     CLASSE = "JarvisBandeja"
@@ -1548,6 +1551,8 @@ def main():
     if aberto:
         win32gui.PostMessage(aberto, win32con.WM_COMMAND, Bandeja.ABRIR, 0)
         return
+    # Sem isto o Windows trata a janela como "Python" e usa o ícone dele na barra de tarefas
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ID_WINDOWS)
     janela = Janela()
     global mostrar_barra
     mostrar_barra = lambda estado, dados=None: janela.fila_tela.put((estado, dados))
