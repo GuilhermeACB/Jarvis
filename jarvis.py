@@ -196,7 +196,8 @@ def no_jeito(texto):
         return texto
     for padrao, jeitos in AMIGO_COMECO:
         if padrao.match(texto):
-            return padrao.sub(lambda _: random.choice(jeitos), texto, count=1)
+            comeco, resto = random.choice(jeitos), texto[padrao.match(texto).end():]
+            return comeco + (resto[:1].upper() + resto[1:] if comeco.rstrip().endswith(("!", ".")) else resto)
     return texto
 
 
@@ -1314,13 +1315,16 @@ GOSTO = {
     "sertanejo": ("Evidências | Chitãozinho & Xororó", "Boate Azul | Bruno & Marrone", "Pense em Mim | Leandro & Leonardo"),
     "funk": ("Rap da Felicidade | Cidinho & Doca", "Rap das Armas | Cidinho & Doca", "Glamurosa | MC Marcinho"),
     "eletrônica": ("One More Time | Daft Punk", "Hear Me Now | Alok", "Levels | Avicii")}
-GENERO = {"rock": r"rock", "rap": r"rap|hip ?hop|trap", "samba": r"samba|pagode", "mpb": r"mpb|brasileira|nacional", "sertanejo": r"sertanej[oa]|modão",
-          "funk": r"funk", "eletrônica": r"eletr[oô]nic[oa]"}
+GENERO = {"rock": r"rock(?:zinho|zão)?|roquinho", "rap": r"rap(?:zinho)?|hip ?hop|trap", "samba": r"samba|sambinha|pagode|pagodinho", "mpb": r"mpb|brasileira|nacional", "sertanejo": r"sertanej[oa]|modão|modinha",
+          "funk": r"funk(?:zinho|zão)?", "eletrônica": r"eletr[oô]nic[oa]"}
 ABERTURAS = ("Essa é das minhas: ", "Escuta essa aqui, parceiro: ", "Essa eu não enjoo nunca: ", "Confia no pai: ", "Essa é foda: ")
 _GOSTA = r"(?:(?:você|vc|tu) (?:mais )?(?:gost\w+|curt\w+|escolh\w+|quiser|quer|prefer\w+|ach\w+ (?:boa|maneira|foda|legal|melhor))|(?:seu|teu) gosto|(?:sua|tua) (?:preferida|favorita|escolha|cabeça))"
 MUSICA_DO_GOSTO = re.compile(r"(?=.*\b(?:músicas?|musicas?|som|faixa|playlist|uma?|algo|alguma coisa|qualquer|aquela|a|o)\b)(?:.*\b(?:toc\w+|toqu\w+|coloc\w+|coloqu\w+|bot[ae]\w*|põe|manda|solta|quero (?:ouvir|escutar))\b.*\b" + _GOSTA + r"\b.*"
                              r"|.*\b(?:escolh[ae]\w*|decid[ae]\w*) (?:você |tu )?(?:uma|a|alguma|qualquer) (?:música|musica|som)\b.*"
                              r"|.*\b(?:toc\w+|toqu\w+|coloc\w+|coloqu\w+|bot[ae]\w*|põe) (?:aí )?(?:qualquer (?:uma?|música|musica|som|coisa)|uma? (?:música|musica|som) (?:qualquer|aleatóri[oa]))\b.*)")
+# "Bota um sonzinho aí", "toca um rock": não disse qual, então ele escolhe
+SEM_DIZER_QUAL = re.compile(r"(?:(?:jarvis|aí|então|cara|por favor|você|pode|eu quero|quero|queria|que|ouvir|escutar|agora) )*(?:(?:to(?:c|qu)|coloc|coloqu|bot|põe|mand|solt)\w* )(?:aí )?(?:(?:um|uma|uns|umas|aquele|aquela) )(?:(?:bom|boa|belo) )?"
+                            r"(?:sonzinho|sonzão|musiquinha|musiquinhas|som aí|" + "|".join(GENERO.values()) + r")(?: (?:aí|agora|maneir[oa]|legal|brab[oa]|bo[am]|pra gente|para a gente|pra nós|pra mim|para mim|no spotify|por favor|jarvis))*")
 # Resposta curta ao "qual música?"
 VOCE_ESCOLHE = re.compile(r"(?:(?:ah|sei lá|pode|pode ser|então|uma|a|qualquer|tanto faz|do|de|que) ?[, ]*)*(?:qualquer (?:uma|música|coisa)|tanto faz|sei lá|(?:você|tu) (?:escolhe|que sabe|decide)|escolhe (?:você|tu|aí|uma)|me surpreend[ae]|surpreend[ae] aí|" + _GOSTA + r")(?: aí)?")
 
@@ -1330,7 +1334,7 @@ def musica_do_gosto(comando, respondendo=False):
     comando = " ".join(comando.split()).strip(" .,!?")
     if re.search(ANOTAR, comando) or re.match(r"(?:qual|quais|que|o que|quem|por ?que|não)\b", comando):
         return False
-    if not (MUSICA_DO_GOSTO.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
+    if not (MUSICA_DO_GOSTO.fullmatch(comando) or SEM_DIZER_QUAL.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
         return False
     genero = next((nome for nome, jeitos in GENERO.items() if re.search(rf"\b(?:{jeitos})\b", comando)), None)
     lista = escolher_do_gosto(genero, 1 if "youtube" in comando else 8)
@@ -4666,8 +4670,42 @@ def site_pedido(nome):
     return "https://" + endereco if re.fullmatch(r"(?:[a-z0-9-]{2,40}\.){1,3}(?:com|net|org|gg|tv|io|br|dev|app)", endereco) else None
 
 
+# ---------- Dois pedidos na mesma frase ----------
+_ORDEM = (r"(?:(?:me )?(?:abr(?:a|e|ir)|fech(?:a|e|ar)|to(?:ca|que|car)|coloc(?:a|ar)|coloque|bot(?:a|ar|e)|põe|aument(?:a|ar|e)|abaix(?:a|ar|e)|diminu(?:i|a|ir)|minimiz(?:a|ar|e)|maximiz(?:a|ar|e)|paus(?:a|ar|e)|"
+          r"tir(?:a|ar|e)|lig(?:a|ar|ue)|desliga|despert(?:a|e|ar)|inici(?:a|ar|e)|test(?:a|ar|e)|mostr(?:a|ar|e)|acord(?:a|e)|fal(?:a|e)|diz)\b)")
+SEPARAR_PEDIDOS = re.compile(rf"(?:,? e(?: (?:depois|também|aí|já|aproveita e))?|,? depois|,)\s+(?={_ORDEM} \w)")
+# Aqui o "e" faz parte do texto: tarefa, lembrete, lista, memória, digitação, pesquisa e modos
+UM_SO = re.compile(r"\b(?:anot\w+|adicion\w+|lembr\w+|lista|digit\w+|escrev\w+|pesquis\w+|procur\w+|modo|tarefa|guard\w+|não|se|quando|traduz\w*|cont\w+|expli\w+)\b")
+
+
+def separar_pedidos(comando):
+    """"Abre a Steam e toca um rock" vira dois pedidos. Na dúvida, devolve um só."""
+    if UM_SO.search(comando) or re.search(PERGUNTA, comando):
+        return [comando]
+    if re.search(r"\babr\w+ (?:o )?spotify,? (?:e|depois)\b", comando):
+        return [comando]  # "abre o Spotify e toca X" já é um pedido só de música
+    inicio = re.match(_POLIDO + _ORDEM + r" \w", comando)
+    partes = [parte.strip(" ,") for parte in SEPARAR_PEDIDOS.split(comando)] if inicio else [comando]
+    return partes if 1 < len(partes) <= 4 else [comando]
+
+
 def executar(comando):
-    """Executa o comando. Devolve False quando for para encerrar."""
+    """Executa o comando, ou os comandos ditos juntos. Devolve False quando for para encerrar."""
+    partes = [comando] if aguardando_musica or montando_modo else separar_pedidos(comando)
+    for i, parte in enumerate(partes):
+        antes = esperando_sim, esperando_tela
+        if executar_um(parte) is False:
+            return False
+        if i < len(partes) - 1 and (aguardando_musica or montando_modo or (esperando_sim and esperando_sim is not antes[0]) or (esperando_tela and esperando_tela is not antes[1])):
+            break  # ele fez uma pergunta: o resto espera um novo pedido, para a resposta não se misturar
+    return True
+
+
+def executar_um(comando):
+    """Executa um comando. Devolve False quando for para encerrar."""
+    comando = re.sub(r"\bme despert(?:a|e|ar)\b", "me acorda", re.sub(r"\bda matina\b", "da manhã", comando))
+    comando = re.sub(r"\b(?:bota|botar|bote|coloca|colocar|coloque|põe) ((?:o |a )?.+?) (?:pra|para) (?:rodar|abrir)\b", r"abre \1", comando)
+    comando = re.sub(r"^((?:.* )?(?:bota|botar|bote|coloca|colocar|coloque|põe) .+?) (?:pra|para) tocar$", r"\1", comando)
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
     midia = re.search(r"\b(?:tocar?|toque|pesquisar?|pesquise|procurar?|procure)\b (.+?) no (spotify|youtube)", comando)
 
