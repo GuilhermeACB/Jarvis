@@ -45,6 +45,7 @@ try:
     import win32cred
     import win32gui
     import win32job
+    import win32process
 except ImportError as erro:
     print(f"Falta instalar uma biblioteca: {erro.name}")
     print("Rode: py -3.12 -m pip install SpeechRecognition PyAudio pywin32")
@@ -253,6 +254,22 @@ class Som:
                 print(f"(Não consegui abaixar o som: {erro})")
             self.abaixado = self.abaixado or bool(feitos)
             return bool(feitos)
+
+    def ajustar(self, nome, controle, conta):
+        """Muda o volume a pedido. Se estiver abaixado para escutar, o novo valor vale quando o som voltar."""
+        with self.trava:
+            atual = volume_de(controle)
+            baixo = nome in self.baixos and abs(atual - self.baixos[nome][1]) < 0.02
+            novo = conta(self.baixos[nome][0] if baixo else atual)
+            if baixo:
+                agora = min(novo, self.baixos[nome][1])
+                self.baixos[nome] = novo, agora
+                self.guardar()
+                por_volume(controle, agora)
+            else:
+                self.baixos.pop(nome, None)
+                por_volume(controle, novo)
+            return novo
 
     def devolver(self):
         """Devolve True se acabou de devolver. Programa que fechou com o som baixo é devolvido quando reabrir."""
@@ -674,7 +691,7 @@ def autorizar(client_id):
         servidor.timeout = 5
         webbrowser.open("https://accounts.spotify.com/authorize?" + urllib.parse.urlencode({
             "client_id": client_id, "response_type": "code", "redirect_uri": REDIRECIONAMENTO,
-            "scope": "user-read-playback-state user-modify-playback-state " + VER_PLAYLISTS, "state": estado,
+            "scope": "user-read-playback-state user-modify-playback-state user-library-modify " + VER_PLAYLISTS, "state": estado,
             "code_challenge_method": "S256", "code_challenge": desafio}))
         limite = time.time() + 120
         while not recebido and time.time() < limite:
@@ -1133,7 +1150,7 @@ def entender_horario(pedido, agora, alarme=False):
     resto, quando = pedido, None
     duracao = re.search(r"\b(?:em|daqui(?: a)?|de|para|por)? ?(?:" + QUANTIDADE + r" (segundo|minuto|hora)s?( e meia)?|(meia hora))\b",
                         pedido)
-    relogio = re.search(r"\b(?:às|as|à|ao|a) (?:(meio[- ]dia)|(meia[- ]noite)|" + QUANTIDADE +
+    relogio = re.search(r"\b(?:às|as|à|ao|a) (?!(?:primeir|segund|terceir|quart|quint)a\b)(?:(meio[- ]dia)|(meia[- ]noite)|" + QUANTIDADE +
                         r"(?:(?::|h)(\d{2})|(?: horas?)? e (meia|\d{1,2})(?: minutos?)?)?(?: horas?|h)?)"
                         r"(?: da (manhã|tarde|noite|madrugada))?(?!\w)", pedido)
     if duracao and not (relogio and relogio.start() <= duracao.start()):
@@ -1212,6 +1229,157 @@ CONSULTAR_TALVEZ = r"^(?:eu )?(?:tem|tenho|ver|mostr\w+|list\w+|meus?|algum)\b.*
 HORA_SOLTA = (r"(?:\d|meio[- ]dia\b|meia[- ]noite\b|(?:" + "|".join(QUANTIDADES) + r")(?= horas?\b| e (?:meia|\d)| da |$))(?!\d* ?(?:segundo|minuto))")
 ENCHIMENTO = (r"\b(?:correto|certo|por favor|tá(?: bom)?|ok|viu|beleza|(?:pra|para) mim|jarvis|entendeu|" + TIPOS + r"|(?:me )?acordar|tocar|"
               r"(?:de|da) (?:manhã|tarde|noite|madrugada)|um|uma|horas?|amanhã|hoje)\b")
+# ---------- Alarme que se repete ----------
+SEMANA = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+_DIA_SEMANA = r"(?:segunda|terça|terca|quarta|quinta|sexta|s[áa]bado|domingo)(?:s\b|(?:[- ]feiras?)?\b)"
+DE_ATE = re.compile(rf"\b(?:de |da |das )?({_DIA_SEMANA}) (?:a|à|até|ate)(?: a| o)? ({_DIA_SEMANA})")
+TODO_DIA = re.compile(r"\b(?:(?:em )?todos os dias(?: da semana)?|todo (?:santo )?dia|diariamente|cada dia|(?:toda|todas as) (?P<parte>manhãs?|noites?|tardes?))\b")
+DIA_UTIL = re.compile(r"\b(?:(?:em |nos |todos os |todo )?dias? (?:úteis|útil|de semana)|durante a semana)\b")
+FIM_DE_SEMANA = re.compile(r"\b(?:no|nos|aos|todo|todos os|em)? ?(?:fim|fins|final|finais) de semana\b")
+LISTA_DE_DIAS = re.compile(rf"\b(?P<cada>toda|todas as|todo|todos os|às|as|aos|nas|nos)? ?\b(?P<na>na|no)? ?(?P<dias>{_DIA_SEMANA}(?:(?:,| e|, e)(?: na| no| às| aos| nas| nos| toda| todo)? {_DIA_SEMANA})*)"
+                           r"(?: que vem)?(?= *(?:$|,|às|as|à|a|ao|para|pra|pras|de|me|coloca|\d|meio|meia))")
+
+
+def numero_do_dia(nome):
+    return [sem_enfeite(dia)[:3] for dia in SEMANA].index(sem_enfeite(nome)[:3])
+
+
+def tirar_dias(pedido):
+    """"às 7 de segunda a sexta" -> ("às 7", [0, 1, 2, 3, 4], False). O último diz se é só na próxima vez."""
+    dias, uma_vez = None, False
+    if achado := DE_ATE.search(pedido):
+        primeiro, ultimo = numero_do_dia(achado[1]), numero_do_dia(achado[2])
+        dias = sorted({(primeiro + i) % 7 for i in range((ultimo - primeiro) % 7 + 1)})
+    elif achado := DIA_UTIL.search(pedido):
+        dias = [0, 1, 2, 3, 4]
+    elif achado := TODO_DIA.search(pedido):
+        dias = list(range(7))
+    elif achado := FIM_DE_SEMANA.search(pedido):
+        dias = [5, 6]
+    elif achado := LISTA_DE_DIAS.search(pedido):
+        nomes = re.findall(_DIA_SEMANA, achado["dias"])
+        plural = any(re.search(r"s$", nome) for nome in nomes)
+        if not (achado["cada"] or achado["na"] or plural or len(nomes) > 1 or "feira" in achado["dias"]):
+            return pedido, None, False  # "segunda" sozinho pode ser outra coisa
+        dias = sorted({numero_do_dia(nome) for nome in nomes})
+        uma_vez = len(nomes) == 1 and not achado["cada"] and not plural
+    if dias is None:
+        return pedido, None, False
+    parte = achado.groupdict().get("parte") or ""
+    periodo = {"man": " da manhã", "noi": " da noite", "tar": " da tarde"}.get(parte[:3], "")
+    resto = " ".join((pedido[:achado.start()] + " " + pedido[achado.end():]).split())
+    if periodo and not re.search(r"\bda (?:manhã|tarde|noite|madrugada)", resto):
+        resto += periodo
+    return resto, dias, uma_vez
+
+
+def proximo_dia(hora, minuto, dias, agora):
+    for i in range(8):
+        quando = (agora + datetime.timedelta(days=i)).replace(hour=hora, minute=minuto, second=0, microsecond=0)
+        if quando > agora and quando.weekday() in dias:
+            return quando
+
+
+def dizer_dias(dias):
+    if len(dias) == 7:
+        return "todos os dias"
+    if dias == [5, 6]:
+        return "nos fins de semana"
+    if len(dias) > 2 and dias == list(range(dias[0], dias[-1] + 1)):
+        return f"de {SEMANA[dias[0]]} a {SEMANA[dias[-1]]}"
+    nomes = [("todo " if dia > 4 else "toda ") + SEMANA[dia] for dia in dias]
+    return " e ".join(filter(None, (", ".join(nomes[:-1]), nomes[-1])))
+
+
+MAIS_TEMPO = re.compile(r"\b(?:mais|daqui(?: a)?|me dá|dá|espera|adia\w*|soneca|dormir)\b")
+
+
+def minutos_de_soneca(comando):
+    """"Mais 5 minutos", com o alarme tocando. None se não for isso."""
+    if not MAIS_TEMPO.search(comando) or len(comando.split()) > 10:
+        return None
+    if achado := re.search(QUANTIDADE + r" ?(?:min\w*|hora)", comando):
+        minutos = quantidade(achado[1]) * (60 if "hora" in achado[0] else 1)
+    elif "meia hora" in comando:
+        minutos = 30
+    elif re.search(r"\b(?:soneca|adia\w*|pouco|pouquinho|tempo|dormir)\b", comando):
+        minutos = 5
+    elif achado := re.search(r"\bmais " + QUANTIDADE + r"$", comando):
+        minutos = quantidade(achado[1])
+    else:
+        return None
+    return minutos if 0 < minutos <= 120 else None
+
+
+def adiar_alarme(item, minutos):
+    salvar_lembretes(ler_lembretes() + [{"quando": time.time() + minutos * 60, "texto": item["texto"], "tipo": item.get("tipo", "alarme")}])
+    falar(f"Certo, mais {minutos} minuto{'s' if minutos > 1 else ''}.")
+
+
+# ---------- Bom dia ----------
+ARQUIVO_AJUSTES = os.path.join(PASTA, "ajustes.json")
+BOM_DIA = re.compile(r"(?:(?:me )?(?:dá|da|faz|fala|diz|conta|quero) )?(?:(?:o|um|meu) )*(?:bom dia|resumo do (?:meu )?dia)(?: (?:jarvis|completo|senhor|por favor))*")
+LIGAR_BOM_DIA = re.compile(r"(?:(?:por favor|você|pode|quero|que|não quero(?: mais)?|para de|agora|jarvis) )*(?P<acao>\w+)? ?(?:(?:o|falar|dar) )*(?:bom dia|resumo) (?:do|no|depois do|quando o) (?:alarme|despertador)(?: tocar)?")
+acordou = False         # a pessoa acabou de desligar o despertador da manhã
+ultimo_bom_dia = None   # só uma vez por dia
+
+
+def ler_ajustes():
+    try:
+        with TRAVA, open(ARQUIVO_AJUSTES, encoding="utf-8") as arquivo:
+            dados = json.load(arquivo)
+            return dados if isinstance(dados, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def salvar_ajuste(nome, valor):
+    ajustes = {**ler_ajustes(), nome: valor}
+    with TRAVA:
+        with open(ARQUIVO_AJUSTES + ".novo", "w", encoding="utf-8") as arquivo:
+            json.dump(ajustes, arquivo, ensure_ascii=False, indent=1)
+        os.replace(ARQUIVO_AJUSTES + ".novo", ARQUIVO_AJUSTES)
+
+
+def dar_bom_dia():
+    """Hora, clima, tarefas, lembretes de hoje e notícias. Para no meio se a pessoa interromper."""
+    global ultimo_bom_dia
+    agora = datetime.datetime.now()
+    ultimo_bom_dia = agora.date()
+
+    def lembretes_de_hoje():
+        hoje = sorted((item for item in ler_lembretes() if item.get("tipo", "lembrete") == "lembrete"
+                       and datetime.datetime.fromtimestamp(item["quando"]).date() == agora.date()),
+                      key=lambda item: item["quando"])
+        if hoje:
+            falar("Hoje você tem: " + "; ".join(f"às {datetime.datetime.fromtimestamp(item['quando']):%H:%M}, {item['texto']}" for item in hoje[:3]) + ".", pessoal=True)
+
+    feira = "-feira" if agora.weekday() < 5 else ""
+    partes = [lambda: falar(com_tratamento(f"{'Bom dia' if agora.hour < 12 else 'Boa tarde' if agora.hour < 18 else 'Boa noite'}, senhor. São {agora:%H:%M} de {SEMANA[agora.weekday()]}{feira}."))]
+    if minha_cidade():
+        partes.append(lambda: falar_clima("clima"))
+    if ler_tarefas():
+        partes.append(falar_tarefas)
+    partes += [lembretes_de_hoje, lambda: falar_noticias("notícias")]
+    for parte in partes:
+        if (locutor and locutor.calado) or (pesquisador and not pesquisador.janela.fila_comandos.empty()):
+            break  # apertou parar, ou já pediu outra coisa
+        parte()
+
+
+def comando_de_bom_dia(comando):
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if achado := LIGAR_BOM_DIA.fullmatch(comando):
+        nao = re.search(r"\b(?:não|para|tir\w+|desativ\w+|deslig\w+|cancel\w+|parar?)\b", comando)
+        salvar_ajuste("bom_dia", not nao)
+        falar("Certo. Não falo mais o resumo depois do despertador." if nao else "Certo. Depois do despertador da manhã, falo o resumo do dia.")
+        return True
+    if BOM_DIA.fullmatch(comando):
+        dar_bom_dia()
+        return True
+    return False
+
+
 esperando_horario = None  # o pedido que ficou sem horário: (tipo, texto, lembrete que vai mudar ou None)
 
 
@@ -1246,6 +1414,7 @@ def comando_de_alarme(comando):
     if re.search(CONSULTAR, comando):
         falar_lembretes()
         return True
+    comando, dias, uma_vez = tirar_dias(comando)
     troca, guardados = TROCAR.search(comando), ler_lembretes()
     if troca and not re.match(LEMBRAR, comando):
         citado = re.search(r"\b" + TIPOS + r"\b", comando)
@@ -1255,7 +1424,7 @@ def comando_de_alarme(comando):
             do_tipo = [item for item in guardados if item.get("tipo", "lembrete") == tipo]
             velho = (da_hora or do_tipo or [None])[-1]
             quando = horario_do_pedido("para " + troca["depois"].strip(), agora, "alarme")[0]
-            marcar(tipo, "", quando, agora, velho, trocando=True, exato=re.search(r"\bamanhã|\bhoje|\bda (?:manhã|tarde|noite|madrugada)", troca["depois"]))
+            marcar(tipo, "", quando, agora, velho, trocando=True, dias=dias, uma_vez=uma_vez, exato=re.search(r"\bamanhã|\bhoje|\bda (?:manhã|tarde|noite|madrugada)", troca["depois"]))
             return True
     achado = re.match(LEMBRAR, comando)
     if achado:
@@ -1270,15 +1439,21 @@ def comando_de_alarme(comando):
         quando, texto = horario_do_pedido(pedido, agora, tipo)
         if not quando:  # "às 7 horas coloca um alarme"
             quando = horario_do_pedido(comando[:achado.start("pedido")], agora, tipo)[0]
-        marcar(tipo, texto if quando else pedido, quando, agora)
+        if quando and dias:  # "às 7 todo dia" é da manhã, mesmo pedindo à tarde
+            certo = horario_do_pedido(pedido, agora.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(seconds=1), tipo)[0]
+            quando = certo or quando
+            if tipo == "lembrete" and quando.hour in range(1, 6) and not re.search(r"\bda (?:manhã|madrugada)", comando):
+                quando += datetime.timedelta(hours=12)
+        marcar(tipo, texto if quando else pedido, quando, agora, dias=dias, uma_vez=uma_vez)
         return True
     if re.search(CONSULTAR_TALVEZ, comando):
         falar_lembretes()
         return True
     if esperava:  # a resposta para "que horas?"
-        quando = horario_do_pedido(comando, agora, "alarme" if esperava[0] == "alarme" or esperava[2] else esperava[0])[0]
+        inicio = agora.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(seconds=1) if dias or esperava[3] else agora
+        quando = horario_do_pedido(comando, inicio, "alarme" if esperava[0] == "alarme" or esperava[2] else esperava[0])[0]
         if quando:
-            marcar(esperava[0], esperava[1], quando, agora, esperava[2], trocando=bool(esperava[2]))
+            marcar(esperava[0], esperava[1], quando, agora, esperava[2], trocando=bool(esperava[2]), dias=dias or esperava[3], uma_vez=uma_vez if dias else esperava[4])
             return True
         if re.fullmatch(r"(?:cancela|cancelar|nada|deixa|deixa pra lá|esquece)", comando):
             falar("Certo.")
@@ -1286,11 +1461,11 @@ def comando_de_alarme(comando):
     return False
 
 
-def marcar(tipo, texto, quando, agora, velho=None, trocando=False, exato=False):
+def marcar(tipo, texto, quando, agora, velho=None, trocando=False, exato=False, dias=None, uma_vez=False):
     """Guarda o lembrete; com "velho", troca o horário dele."""
     global esperando_horario
     if not quando:
-        esperando_horario = tipo, texto, velho
+        esperando_horario = tipo, texto, velho, dias, uma_vez
         falar("Para que horas?")
         return
     if velho:
@@ -1300,10 +1475,22 @@ def marcar(tipo, texto, quando, agora, velho=None, trocando=False, exato=False):
                          key=lambda c: abs(c - antigo))
     texto = re.sub(r"^(?:(?:para|pra|de|que)\b\s*)+$", "", texto) or {"timer": "Tempo esgotado", "alarme": "Hora do alarme"}.get(tipo, "Lembrete")
     texto = texto[0].upper() + texto[1:]
-    novo = {"quando": quando.timestamp(), "texto": texto, "tipo": tipo}
+    if velho and not dias:
+        dias, uma_vez = velho.get("dias"), False
+    if velho and dias and not exato:  # "muda para as 8": a mais perto da hora que já era
+        minutos = lambda hora: abs(hora * 60 + quando.minute - antigo.hour * 60 - antigo.minute)
+        quando = quando.replace(hour=min((quando.hour % 12, quando.hour % 12 + 12), key=minutos))
+    if tipo == "timer":
+        dias = None
+    if dias:
+        quando = proximo_dia(quando.hour, quando.minute, dias, agora)
+    novo = {"quando": quando.timestamp(), "texto": texto, "tipo": tipo, **({"dias": dias} if dias and not uma_vez else {})}
     salvar_lembretes([item for item in ler_lembretes() if item != velho and item != novo] + [novo])
     falta = (quando - agora).total_seconds()
-    if trocando:
+    if "dias" in novo:
+        falar(f"Certo. {'Mudei para as' if velho else 'Alarme marcado às' if tipo == 'alarme' else 'Aviso às'} {quando:%H:%M}, {dizer_dias(dias)}"
+              f"{'' if texto == 'Hora do alarme' else ': ' + texto}.", pessoal=True)
+    elif trocando:
         falar(("Certo. " if velho else f"Não havia nenhum {tipo} marcado, então criei um. ") +
               f"{'Mudei' if velho else 'Ficou'} para {dizer_quando(quando, agora).removeprefix('às ') if quando.date() != agora.date() else f'as {quando:%H:%M}'}.", pessoal=True)
     elif tipo == "alarme" and falta >= 60:
@@ -1321,7 +1508,8 @@ def falar_lembretes():
         return
     agora = datetime.datetime.now()
     falar("Seus lembretes: " + "; ".join(
-        f"{dizer_quando(datetime.datetime.fromtimestamp(item['quando']), agora)}, {item['texto']}"
+        (f"{dizer_dias(item['dias'])} às {datetime.datetime.fromtimestamp(item['quando']):%H:%M}" if item.get("dias")
+         else dizer_quando(datetime.datetime.fromtimestamp(item["quando"]), agora)) + f", {item['texto']}"
         for item in lembretes[:3]) + ".", pessoal=True)
 
 
@@ -1351,9 +1539,12 @@ alarme_tocando = None   # {"item", "ate"} enquanto o despertador toca
 alarme_soando = False   # o som está saindo agora: o microfone não deve ouvir
 
 
-def parar_alarme():
-    global alarme_tocando
+def parar_alarme(desligou=True):
+    """desligou: foi a pessoa, e não o tempo que acabou. De manhã, depois disso vem o resumo do dia."""
+    global alarme_tocando, acordou
     tocava, alarme_tocando = alarme_tocando, None
+    if tocava and desligou and tocava["item"].get("tipo") == "alarme" and 4 <= datetime.datetime.now().hour < 12:
+        acordou = True
     return tocava is not None
 
 
@@ -1368,7 +1559,7 @@ def tocar_alarme():
     if not atual:
         return False
     if time.time() > atual["ate"]:
-        parar_alarme()
+        parar_alarme(desligou=False)
         mostrar_barra("fim")
         return False
     if time.time() < atual.get("proximo", 0):
@@ -1399,7 +1590,12 @@ def avisar_lembretes():
     vencidos = [item for item in lembretes if item["quando"] <= time.time()]
     if not vencidos:
         return
-    salvar_lembretes([item for item in lembretes if item not in vencidos])
+    agora, voltam = datetime.datetime.now(), []
+    for item in vencidos:
+        if item.get("dias"):  # o que se repete já fica marcado para o próximo dia
+            hora = datetime.datetime.fromtimestamp(item["quando"])
+            voltam.append({**item, "quando": proximo_dia(hora.hour, hora.minute, item["dias"], agora).timestamp()})
+    salvar_lembretes([item for item in lembretes if item not in vencidos] + voltam)
     for item in vencidos:
         atraso = time.time() - item["quando"] > 120
         if item.get("tipo") in DURACAO_ALARME and not atraso:
@@ -1446,7 +1642,8 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
-         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
+         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
+         "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
          "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
          "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
          "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
@@ -2182,7 +2379,7 @@ def fechar_ou_minimizar(acao, nome):
     while time.time() < limite and any(win32gui.IsWindow(j) and win32gui.IsWindowVisible(j) for j in janelas):
         time.sleep(0.1)
     if any(win32gui.IsWindow(j) and win32gui.IsWindowVisible(j) for j in janelas):
-        falar(f"{certo} ainda está aberto. Veja se ele está perguntando alguma coisa.")
+        falar(f"{certo} ainda está aberto. Veja se ele está perguntando alguma coisa. Se travou, diga: força o fechamento.")
 
 
 def pasta_dos_prints():
@@ -2246,6 +2443,9 @@ def comando_do_computador(comando):
     esperava, esperando_sim = esperando_sim, None
     if esperava and time.time() < esperava[2]:
         acao, quando, _ = esperava
+        if acao == "forçar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            forcar_fechamento(*quando)
+            return True
         if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             if quando:
                 desligamento = {"acao": acao, "quando": quando, "avisou": quando - time.time() <= 60}
@@ -2255,7 +2455,7 @@ def comando_do_computador(comando):
                 desligar_computador(acao)
             return True
         if re.match(r"(?:não|nao|cancel\w+|deixa|nada|negativo|esque[cç]\w+)\b", comando):
-            falar(f"Certo, não vou {acao}.")
+            falar("Certo, deixei aberto." if acao == "forçar" else f"Certo, não vou {acao}.")
             return True
     if desligamento and (NAO_DESLIGAR.search(comando) or re.fullmatch(r"cancel\w+(?: isso)?|não", comando)):
         acao, desligamento = desligamento["acao"], None
@@ -2263,6 +2463,16 @@ def comando_do_computador(comando):
         return True
     if re.search(PERGUNTA, comando) or re.search(ANOTAR, comando):
         return False
+    if forcar := FORCAR.fullmatch(comando):
+        nome = nome_do_programa(forcar["a"] or forcar["b"] or forcar["c"] or forcar["d"])
+        certo, caminho = achar_para_forcar(nome)
+        if not caminho:
+            falar(f"{re.sub(r'[™®©]', '', certo).strip()} é um programa de que o Windows ou eu precisamos. Esse eu não encerro à força." if certo else f"Não encontrei {nome} aberto.")
+            return True
+        certo = re.sub(r"[™®©]", "", certo).strip()
+        falar(f"Posso encerrar {certo} à força? O que não estiver salvo se perde.")
+        esperando_sim = "forçar", (certo, caminho), time.time() + 30
+        return True
     if energia := ENERGIA.match(comando):
         if re.search(r"\bnão\b", comando):
             return False
@@ -2299,6 +2509,263 @@ def comando_do_computador(comando):
             fechar_ou_minimizar("fecha", nome)
             return True
     return False
+
+
+# ---------- Forçar o fechamento ----------
+_A_FORCA = r"(?:à|a|na|por|de|com) for[çc]a"
+FORCAR = re.compile(CORTESIA + r"(?:for[çc]\w* (?:(?:o|a) )?(?:fechamento|encerramento|fech\w+|encerr\w+|parada) (?:(?:do|da|de|o|a) )?(?P<a>.+)"
+                    r"|(?:fech\w+|encerr\w+|finaliz\w+|mat(?:a|ar|e)) (?P<b>.+?) " + _A_FORCA +
+                    r"|(?:fech\w+|encerr\w+|finaliz\w+|mat(?:a|ar|e)) " + _A_FORCA + r" (?P<c>.+)"
+                    r"|(?:mat(?:a|ar|e)|finaliz\w+|encerr\w+) (?:o )?processo (?:do|da|de) (?P<d>.+))")
+# Sem estes o Windows, ou o próprio Jarvis, para de funcionar
+INTOCAVEIS = {"explorer", "dwm", "csrss", "winlogon", "services", "lsass", "svchost", "smss", "wininit", "sihost", "ctfmon", "fontdrvhost",
+              "runtimebroker", "applicationframehost", "shellexperiencehost", "startmenuexperiencehost", "searchapp", "searchui", "textinputhost",
+              "taskhostw", "audiodg", "conhost", "dllhost", "spoolsv", "msmpeng", "securityhealthservice", "system", "registry", "python", "pythonw", "py", "jarvis"}
+
+
+def processos_abertos():
+    """{caminho do programa: [números dos processos]}"""
+    abertos = {}
+    for numero in win32process.EnumProcesses():
+        caminho = caminho_do_numero(numero)
+        if caminho and numero != os.getpid():
+            abertos.setdefault(caminho, []).append(numero)
+    return abertos
+
+
+def caminho_do_numero(numero):
+    abrir = ctypes.windll.kernel32.OpenProcess
+    abrir.restype = ctypes.c_void_p
+    processo = abrir(0x1000, False, numero)  # só consulta
+    if not processo:
+        return ""
+    texto, tamanho = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
+    ctypes.windll.kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(processo), 0, texto, ctypes.byref(tamanho))
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(processo))
+    return texto.value
+
+
+def nome_do_arquivo(caminho):
+    return os.path.splitext(os.path.basename(caminho))[0]
+
+
+def pode_forcar(caminho, tem_janela):
+    windows = os.environ.get("WINDIR", r"C:\Windows").lower()
+    return nome_do_arquivo(caminho).lower() not in INTOCAVEIS and (tem_janela or not caminho.lower().startswith(windows))
+
+
+def achar_para_forcar(nome):
+    """(nome para falar, caminho do programa), com janela ou só perto do relógio."""
+    certo, janelas = achar_janelas(nome)
+    if janelas:
+        caminho = caminho_do_processo(janelas[0])[0]
+        return (certo, caminho) if caminho and pode_forcar(caminho, True) else (certo, None)
+    candidatos = []
+    for caminho in processos_abertos():
+        if pode_forcar(caminho, False):
+            candidatos += [(titulo, caminho) for titulo in (nome_do_arquivo(caminho), descricao_do_programa(caminho)) if titulo]
+    achado = achar_programa(nome, candidatos)
+    return achado if achado else (None, None)
+
+
+def forcar_fechamento(certo, caminho):
+    som.devolver()
+    falhou, numeros = False, processos_abertos().get(caminho, [])
+    for numero in numeros:
+        try:
+            processo = win32api.OpenProcess(win32con.PROCESS_TERMINATE, False, numero)
+            win32process.TerminateProcess(processo, 1)
+        except pywintypes.error as erro:
+            falhou = falhou or erro.winerror != 87  # 87: já tinha fechado junto com o principal
+    time.sleep(0.5)
+    sobrou = processos_abertos().get(caminho)
+    if not numeros:
+        falar(f"{certo} já estava fechado.")
+    elif sobrou and falhou:
+        falar(f"O Windows não deixou encerrar {certo}.")
+    else:
+        falar(f"Pronto. Encerrei {certo}.")
+
+
+# ---------- Volume de um programa só ----------
+VOLUME_DE = re.compile(CORTESIA + r"(?P<acao>aument\w*|abaix\w*|baix\w*|diminu\w*|sob[ea]|subir|deix\w*|coloc\w*|coloque|bot(?:a|ar|e)|põe|ajust\w*|mud(?:a|ar|e)|"
+                       r"mut(?:a|ar|e)|silenci\w*|desmut\w*|tir\w+ do mudo|volume|som)"
+                       r"(?: (?:um (?:pouco|pouquinho)|mais|só))*(?: (?P<som>(?:o |a )?(?:volume|som|áudio|barulho)(?: só)?)(?: (?:do|da|de|dos))?)?(?: (?:do|da|de|o|a|no|na|meu))*"
+                       r" (?P<nome>(?!(?:em|para|pra|pro|no|na|a|mais|menos|um|uns)\b)[^\W\d].*?)(?: (?:um (?:pouco|pouquinho)|mais|no mudo|mudo))*(?: (?:em|para|pra|a|no|na|pela) ?(?:o |a )?)?(?: ?(?P<nivel>\d{1,3}|máximo|mínimo|metade)(?: ?%| por cento)?)?"
+                       r"(?:[, ]+(?:por favor|aí|agora|(?:pra|para) mim|jarvis))*")
+NAO_TEM_VOLUME = re.compile(r"(?:(?:o|a|do|da|meu|geral) ?)*(?:computador|pc|windows|geral|tudo|volume|som|áudio|sistema|jarvis|voz.*|sua voz|alarme|despertador|microfone)?")
+PASTA_DE_JOGO = re.compile(r"\\(?:steamapps|epic games|riot games|ubisoft game launcher\\games|ea games|rockstar games\\(?!launcher)|xboxgames|games|jogos)\\", re.I)
+
+
+def volume_do_programa(comando):
+    """"Abaixa o Spotify" ou "deixa o Discord em 50". Devolve False se não for com ele."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    achado = VOLUME_DE.fullmatch(comando)
+    if not achado or re.search(PERGUNTA, comando) or re.search(PLAYLIST, comando):
+        return False
+    acao, nivel = achado["acao"], achado["nivel"]
+    nome = re.sub(r"^(?:(?:o|a|do|da|de|meu|minha|aplicativo|app|programa) )+(?=\w)", "", achado["nome"])
+    if NAO_TEM_VOLUME.fullmatch(nome):
+        return False
+    mudo = bool(re.match(r"mut|silenci", acao)) or bool(re.search(r"\bno mudo\b", comando))
+    desmutar = bool(re.match(r"desmut|tir", acao))
+    sinal = 1 if re.match(r"aument|sob|sub", acao) else -1 if re.match(r"a?baix|diminu", acao) else 0
+    if not (nivel or mudo or desmutar or sinal):
+        return False
+    if nivel and nivel.isdigit() and int(nivel) > 100:
+        return False
+    pedido = {"música": "spotify", "músicas": "spotify"}.get(nome, nome)
+    alvo = None if not nivel else {"máximo": 1.0, "mínimo": 0.05, "metade": 0.5}.get(nivel) or (int(nivel) / 100 if nivel.isdigit() else None)
+    if nivel == "0":
+        alvo = 0.0
+    passo = sinal * (0.1 if re.search(r"\bpou(?:co|quinho)\b", comando) else 0.2)
+    sessoes = []
+    sessoes_de_som(lambda identificacao, tocando, _: sessoes.append((programa_do_som(identificacao), identificacao, tocando)))
+    if pedido in ("jogo", "game"):
+        donos = {programa for programa, identificacao, _ in sessoes if PASTA_DE_JOGO.search(identificacao)}
+        certo = "o jogo"
+    elif pedido in ("navegador", "internet"):
+        donos = {programa for programa, _, _ in sessoes if programa.lower() in NAVEGADORES}
+        certo = "o navegador"
+    else:
+        item = achar_programa(pedido, [(titulo, programa) for programa, _, _ in sessoes
+                                       for titulo in (programa, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", programa))])
+        donos, certo = ({item[1]}, re.sub(r"(?<=[a-z])(?=[A-Z])", " ", item[1])) if item else (set(), pedido)
+    if not donos:
+        if achado["som"] or acao in ("volume", "som") or achar_programa(pedido, programas()):
+            falar(f"{certo[:1].upper() + certo[1:]} não está com som agora.")
+            return True
+        return False
+    ficou = []
+
+    def mudar(identificacao, _, controle):
+        if programa_do_som(identificacao) not in donos:
+            return
+        if mudo or desmutar:
+            controle.chamar(5, ctypes.c_int(1 if mudo else 0), None, tipos=[ctypes.c_int, ctypes.c_void_p])
+            return
+        novo = som.ajustar(identificacao, controle, lambda atual: alvo if alvo is not None else min(1.0, max(0.05, atual + passo)))
+        if novo > 0:
+            controle.chamar(5, ctypes.c_int(0), None, tipos=[ctypes.c_int, ctypes.c_void_p])
+        ficou.append(novo)
+    sessoes_de_som(mudar)
+    certo = certo[:1].upper() + certo[1:]
+    falar(f"{certo} no mudo." if mudo else f"{certo} com som de novo." if desmutar else f"{certo} em {round(max(ficou, default=0) * 100)} por cento.")
+    return True
+
+
+def programa_do_som(identificacao):
+    achado = re.search(r"([^\\|]+?)\.exe", identificacao, re.I)
+    return achado[1] if achado else ""
+
+
+# ---------- Curtir a música ----------
+CURTIR = re.compile(CORTESIA + r"(?P<acao>curt(?:e|a|ir)(?= )|descurt\w+|favorit\w+(?= )|(?:salv|guard)\w*(?=.*\b(?:curtidas|favorit\w+|biblioteca|música|faixa|som)\b)|(?:adicion|coloc|bot)\w*(?=.*\b(?:curtidas|favorit\w+|biblioteca)\b)|tir\w+(?=.*\b(?:curtidas|favorit\w+)\b))"
+                    r"(?: (?:a|o|essa|esta|esse|dessa|nessa|na|ness[ae]))*(?: (?:música|faixa|som|canção))?(?: (?:aí|aqui|que (?:tá|está) tocando))?"
+                    r"(?: (?:n[ao]s?|d[ao]s?|em|aos|às) (?:minhas? |meus? )?(?:músicas )?(?:curtidas|favorit[ao]s|biblioteca|spotify))*(?: (?:por favor|jarvis|(?:pra|para) mim))*")
+
+
+def permissao_spotify(escopo, motivo):
+    """Confere a permissão; se faltar, pede no navegador uma vez por abertura."""
+    global pediu_curtir
+    token_spotify()
+    with open(ARQUIVO_TOKEN, encoding="utf-8") as arquivo:
+        if escopo in json.load(arquivo).get("scope", "").split():
+            return True
+    if pediu_curtir:
+        return False
+    pediu_curtir = True
+    falar(f"Para {motivo}, preciso da sua permissão. Aceite na página que abri no navegador.")
+    with open(ARQUIVO_ID, encoding="utf-8-sig") as arquivo:
+        autorizar(arquivo.read().strip())
+    return True
+
+
+pediu_curtir = False
+
+
+def curtir_musica(comando):
+    achado = CURTIR.fullmatch(" ".join(comando.split()).strip(" .,!?"))
+    if not achado:
+        return False
+    tirar = bool(re.match(r"descurt|tir", achado["acao"]))
+    if not os.path.exists(ARQUIVO_ID):
+        falar("Falta configurar o Spotify.")
+        return True
+    faixa = estado_spotify().get("item") or {}
+    if not faixa.get("uri", "").startswith("spotify:track:"):
+        falar("Não vi nenhuma música tocando no Spotify.")
+        return True
+    try:
+        if not permissao_spotify("user-library-modify", "salvar nas suas curtidas"):
+            falar("Ainda não tenho permissão para mexer nas suas curtidas.")
+            return True
+        api_spotify("DELETE" if tirar else "PUT", "/me/library?uris=" + urllib.parse.quote(faixa["uri"]))
+        falar(f"{'Tirei das' if tirar else 'Salvei nas'} suas curtidas: {faixa['name']}.")
+    except Exception as erro:
+        print(f"Erro no Spotify: {erro}")
+        falar("Não consegui mexer nas suas curtidas.")
+    return True
+
+
+# ---------- Como está o computador ----------
+_PC = r"(?:(?:o|a|meu|do|no|esse|este) )*(?:computador|pc|máquina|notebook)"
+ESTADO_DO_PC = re.compile(r"(?:(?:me|jarvis|fala|diz|mostra|e|ver|vê|verifica|por que|porque|será que) )*(?:"
+                          rf"como (?:é que )?(?:está|tá|anda|vai) {_PC}|{_PC} (?:está|tá|anda) (?:muito |meio )?(?:pesad[oa]|lent[oa]|travando|travad[oa]|bem|ruim|cheio)|"
+                          rf"(?:estado|situação|desempenho|status) {_PC}|(?:o )?uso (?:de |da |do )?(?:memória|ram|processador|cpu)(?: {_PC})?|quanto (?:de )?(?:memória|ram) (?:{_PC} )?(?:está|tá|estou|tô|tem) (?:usando|livre|sobrando|{_PC}).*|"
+                          rf"(?:o )?(?:que|qual programa) (?:é que )?(?:está|tá) (?:pesando|gastando|usando|deixando|travando).*|quanto (?:de )?espaço (?:.* )?(?:livre|no disco|no hd|{_PC}))(?: (?:agora|hoje|aí|por favor))*")
+
+
+class _Memoria(ctypes.Structure):
+    _fields_ = [("tamanho", ctypes.c_ulong), ("uso", ctypes.c_ulong)] + [(nome, ctypes.c_ulonglong) for nome in ("total", "livre", "a", "b", "c", "d", "e")]
+
+
+def uso_do_processador():
+    def tempos():
+        valores = [ctypes.c_ulonglong() for _ in range(3)]  # parado, Windows (com o parado) e programas
+        ctypes.windll.kernel32.GetSystemTimes(*map(ctypes.byref, valores))
+        return [valor.value for valor in valores]
+    antes = tempos()
+    time.sleep(1)
+    parado, windows, programas_ = (depois - a for depois, a in zip(tempos(), antes))
+    return round(100 * (1 - parado / max(1, windows + programas_)))
+
+
+def memoria_por_programa():
+    """[(gigas, caminho)] do que mais gasta para o que menos gasta."""
+    lista = []
+    for caminho, numeros in processos_abertos().items():
+        total = 0
+        for numero in numeros:
+            try:
+                total += win32process.GetProcessMemoryInfo(win32api.OpenProcess(0x1000, False, numero))["PagefileUsage"]
+            except pywintypes.error:
+                continue
+        lista.append((total / 2**30, caminho))
+    return sorted(lista, reverse=True)
+
+
+def estado_do_pc(comando):
+    if not ESTADO_DO_PC.fullmatch(" ".join(comando.split()).strip(" .,!?")):
+        return False
+    memoria = _Memoria()
+    memoria.tamanho = ctypes.sizeof(memoria)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memoria))
+    processador = uso_do_processador()
+    numero = lambda valor: f"{valor:.1f}".replace(".", ",").removesuffix(",0")
+    frase = f"Processador em {processador} por cento e memória em {memoria.uso} por cento."
+    windows = os.environ.get("WINDIR", r"C:\Windows").lower()
+    pesados = [(gigas, descricao_do_programa(caminho) or nome_do_arquivo(caminho)) for gigas, caminho in memoria_por_programa()
+               if not caminho.lower().startswith(windows)][:3]
+    if pesados:
+        print("\n".join(f"{re.sub(r'[™®©]', '', nome).strip()}: {numero(gigas)} GB de memória" for gigas, nome in pesados))
+        frase += f" O que mais usa memória é {re.sub(r'[™®©]', '', pesados[0][1]).strip()}, com {numero(pesados[0][0])} gigas."
+    livre = shutil.disk_usage(os.environ.get("SYSTEMDRIVE", "C:") + "\\").free / 2**30
+    frase += f" O disco tem {round(livre)} gigas livres."
+    if memoria.uso >= 85 or processador >= 85:
+        frase += " Está pesado: fechar algum programa ajuda."
+    falar(frase)
+    return True
 
 
 # ---------- Modos: abrir várias coisas com uma frase ----------
@@ -2702,10 +3169,11 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (comando_de_modo(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (comando_de_modo(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_modo(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    elif not respondendo and (comando_de_modo(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando)
+                             or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
@@ -2914,7 +3382,7 @@ class Bandeja:
 
     def chamou(self, *_):
         """Ctrl + Alt + J: o mesmo que dizer "Jarvis", para quando o som está alto demais."""
-        parar_alarme()
+        parar_alarme(desligou=False)
         if locutor:
             locutor.parar()
         tecla_chamou.set()
@@ -4280,6 +4748,12 @@ def trabalhar(janela):
                 locutor.nova_vez()
             avisar_lembretes()
             tocar_alarme()
+            global acordou
+            if acordou:
+                acordou = False
+                if ler_ajustes().get("bom_dia", True) and ultimo_bom_dia != datetime.date.today():
+                    dar_bom_dia()
+                    mostrar_barra("fim")
             conferir_desligamento()
             if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
                 seguir()
@@ -4326,7 +4800,7 @@ def trabalhar(janela):
                 if not janela.ouvindo:
                     continue
                 chamado = re.search(NOME + "(.*)", frase)
-                if alarme_tocando and quer_parar_alarme(frase):  # para desligar o despertador não precisa do nome
+                if alarme_tocando and (quer_parar_alarme(frase) or minutos_de_soneca(frase)):  # para desligar o despertador não precisa do nome
                     comando = frase
                 elif chamado:
                     comando = chamado.group(1)
@@ -4352,7 +4826,12 @@ def trabalhar(janela):
                         mostrar_barra("continuar")
                     continue
             if comando and alarme_tocando:
-                parar_alarme()
+                tocando, minutos = alarme_tocando, minutos_de_soneca(comando)
+                parar_alarme(desligou=not minutos and quer_parar_alarme(comando))
+                if minutos and tocando:
+                    adiar_alarme(tocando["item"], minutos)
+                    mostrar_barra("fim")
+                    continue
                 if quer_parar_alarme(comando):
                     falar("Alarme desligado.")
                     mostrar_barra("fim")
@@ -4378,7 +4857,7 @@ def trabalhar(janela):
                 else:
                     global modo_ligado
                     ativo = executar(comando)
-                    if montando_modo:  # ele perguntou o que o modo abre: escuta a resposta sem precisar do nome
+                    if montando_modo or esperando_sim:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
                         conversando = falado
                     elif modo_ligado:
                         conversando = False

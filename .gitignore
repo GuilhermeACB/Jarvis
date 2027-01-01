@@ -23,5 +23,8 @@ memorias.json*
 # O que cada modo abre
 modos.json*
 
+# Ajustes do usuario
+ajustes.json*
+
 # Volumes a devolver aos programas
 som.json
