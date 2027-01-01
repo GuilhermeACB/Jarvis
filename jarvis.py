@@ -10,6 +10,7 @@ import datetime
 import email
 import difflib
 import hashlib
+import html
 import json
 import math
 import os
@@ -600,35 +601,260 @@ def decodificar(valor):
         return "texto ilegível"
 
 
+emails_vistos = []      # os últimos que ele falou, na ordem: {"uid", "nome", "origem", "assunto"}
+emails_quando = 0       # quando falou
+email_lido = None       # o último que ele leu inteiro
+ORDEM = {"primeir": 1, "segund": 2, "terceir": 3, "quart": 4, "quint": 5, "sext": 6, "sétim": 7, "oitav": 8, "non": 9, "décim": 10}
+EMAIL = r"\b(?:e-?mails?|imeio|imeil|gmail)\b"
+
+
+def abrir_caixa(mexer=False):
+    """Entra no Gmail. Sem "mexer", nada muda na caixa: nem marca como lido."""
+    import imaplib
+    with open(ARQUIVO_EMAIL, encoding="utf-8-sig") as arquivo:
+        linhas = [linha.strip() for linha in arquivo if linha.strip()]
+    caixa = imaplib.IMAP4_SSL("imap.gmail.com", timeout=20)
+    try:
+        caixa.login(linhas[0], linhas[1].replace(" ", ""))
+        if caixa.select("INBOX", readonly=not mexer)[0] != "OK":
+            raise OSError("caixa de entrada indisponível")
+    except Exception:
+        caixa.shutdown()
+        raise
+    return caixa
+
+
+def procurar_emails(caixa, filtro):
+    """Os números (UID) dos e-mails, do mais novo para o mais antigo."""
+    _, dados = caixa.uid("SEARCH", None, filtro)
+    return [numero.decode() for numero in reversed((dados[0] or b"").split())]
+
+
+def cabecalhos(caixa, numeros):
+    if not numeros:
+        return []
+    _, partes = caixa.uid("FETCH", ",".join(numeros), "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+    achados = {}
+    for parte in partes:
+        uid = re.search(rb"UID (\d+)", parte[0]) if isinstance(parte, tuple) else None
+        if uid:
+            mensagem = email.message_from_bytes(parte[1])
+            nome, origem = parseaddr(decodificar(mensagem.get("From", "")))
+            if not origem:
+                nome, origem = parseaddr(mensagem.get("From", ""))
+                nome = decodificar(nome)
+            achados[uid[1].decode()] = {"uid": uid[1].decode(), "nome": nome or origem, "origem": origem,
+                                        "assunto": " ".join(decodificar(mensagem.get("Subject")).split()) or "sem assunto"}
+    return [achados[numero] for numero in numeros if numero in achados]
+
+
+def html_para_texto(codigo):
+    codigo = re.sub(r"(?is)<(style|script|head|title)\b.*?</\1\s*>|<!--.*?-->", " ", codigo)
+    codigo = re.sub(r"(?i)<(?:br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", codigo)
+    return html.unescape(re.sub(r"(?s)<[^>]*>", " ", codigo))
+
+
+def texto_do_email(mensagem):
+    """O que a pessoa escreveu, sem links, sem a conversa anterior e sem enfeites."""
+    simples, rico = "", ""
+    for parte in mensagem.walk():
+        if parte.is_multipart() or parte.get_content_disposition() == "attachment" or parte.get_content_type() not in ("text/plain", "text/html"):
+            continue
+        conteudo = parte.get_payload(decode=True) or b""
+        try:
+            conteudo = conteudo.decode(parte.get_content_charset() or "utf-8", "replace")
+        except LookupError:
+            conteudo = conteudo.decode("utf-8", "replace")
+        if parte.get_content_type() == "text/plain":
+            simples = simples or conteudo
+        else:
+            rico = rico or html_para_texto(conteudo)
+    for texto in (simples, rico):
+        texto = "".join(c for c in texto if unicodedata.category(c) not in ("Cf", "Co", "Cn") and c != "\u034f")
+        texto = re.split(r"(?m)^\s*(?:Em .{5,120}escreveu:|On .{5,120}wrote:|-{3,} ?(?:Original|Mensagem|Forwarded).*|De: .+@.+)\s*$", texto)[0]
+        texto = "\n".join(linha for linha in texto.splitlines() if not linha.lstrip().startswith(">"))
+        texto = re.sub(r"\[(?:image|cid|imagem)[^\]]*\]|[<(\[]?https?://\S+|www\.\S+", " ", texto)
+        linhas = [" ".join(linha.split()) for linha in texto.splitlines()]
+        texto = "\n".join(linha for linha in linhas if re.search(r"\w", linha))
+        if len(re.findall(r"\w+", texto)) >= 3:
+            return texto
+    return ""
+
+
 def ler_emails():
     """Fala remetente e assunto dos e-mails não lidos do Gmail, sem marcá-los como lidos."""
+    global emails_vistos, emails_quando
     if not os.path.exists(ARQUIVO_EMAIL):
         falar("Falta configurar o e-mail. Vou abrir o Gmail.")
         webbrowser.open("https://mail.google.com")
         return
     try:
-        with open(ARQUIVO_EMAIL, encoding="utf-8-sig") as arquivo:
-            linhas = [linha.strip() for linha in arquivo if linha.strip()]
-        endereco, senha = linhas[0], linhas[1].replace(" ", "")
-        import imaplib
-        with imaplib.IMAP4_SSL("imap.gmail.com", timeout=20) as caixa:
-            caixa.login(endereco, senha)
-            caixa.select("INBOX", readonly=True)
-            _, dados = caixa.search(None, "UNSEEN")
-            ids = dados[0].split()
-            if not ids:
-                falar("Nenhum e-mail novo.")
-                return
-            falar(f"E-mails não lidos: {len(ids)}. Os mais recentes são:")
-            for numero in reversed(ids[-3:]):
-                _, partes = caixa.fetch(numero, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
-                mensagem = email.message_from_bytes(partes[0][1])
-                nome, origem = parseaddr(mensagem.get("From", ""))
-                assunto = decodificar(mensagem.get("Subject")) or "sem assunto"
-                falar(f"De {decodificar(nome) or origem}: {assunto}", pessoal=True)
+        with abrir_caixa() as caixa:
+            numeros = procurar_emails(caixa, "UNSEEN")
+            lista = cabecalhos(caixa, numeros[:3])
+        if not lista:
+            falar("Nenhum e-mail novo.")
+            return
+        emails_vistos = lista
+        falar(f"E-mails não lidos: {len(numeros)}. " + ("Os mais recentes são:" if len(lista) > 1 else "É este:"))
+        for i, item in enumerate(lista, 1):
+            falar(f"{f'{i}, de' if len(lista) > 1 else 'De'} {item['nome']}: {item['assunto']}", pessoal=True)
+        falar("Para ouvir um deles, diga: lê o primeiro." if len(lista) > 1 else "Para ouvir, diga: lê o e-mail.")
+        emails_quando = time.time()
     except Exception as erro:
         print(f"Erro no e-mail: {erro}")
         falar("Não consegui acessar o e-mail.")
+
+
+def numero_falado(texto):
+    """"segundo", "2º", "número 2" -> 2"""
+    achado = re.fullmatch(r"(?:número |numero )?(?:(\d{1,2})[ºª°]?|(\w+))", texto)
+    if not achado:
+        return 0
+    if achado[1]:
+        return int(achado[1])
+    return next((numero for comeco, numero in ORDEM.items() if re.fullmatch(comeco + "[oa]", achado[2])), QUANTIDADES.get(achado[2], 0))
+
+
+def escolher_email(caixa, qual):
+    """O e-mail pedido: pela ordem, pelo remetente ou pelo assunto. None se não achar."""
+    recentes = emails_vistos if time.time() - emails_quando < 300 else []
+    if re.fullmatch(r"(?:último|mais (?:recente|novo)|último recebido)", qual):
+        return next(iter(cabecalhos(caixa, procurar_emails(caixa, "ALL")[:1])), None)
+    if numero := numero_falado(qual):
+        lista = recentes or cabecalhos(caixa, (procurar_emails(caixa, "UNSEEN") or procurar_emails(caixa, "ALL"))[:10])
+        return lista[numero - 1] if numero <= len(lista) else None
+    so_assunto = re.match(r"(?:sobre|com (?:o )?assunto|que (?:fala|diz|é)|falando|do assunto|a respeito)\b(?: (?:sobre|de|do|da|o|a))*", qual)
+    alvo = qual[so_assunto.end():] if so_assunto else re.sub(r"^(?:(?:que|o|a|do|da|de|dos|das|veio|chegou|mandou|enviou|me|último) )+", "", qual)
+    alvo = re.sub(r"(?: (?:me )?(?:mandou|enviou|escreveu))$", "", alvo)
+    palavras = {palavra for palavra in sem_enfeite(alvo).split() if palavra not in ("o", "a", "de", "do", "da", "e", "dos", "das", "sobre")}
+    if not palavras:
+        return None
+
+    def combina(texto):
+        texto = sem_enfeite(texto)
+        return all(palavra in texto.split() or (len(palavra) > 3 and palavra in texto.replace(" ", "")) for palavra in palavras)
+    lista = recentes + [item for item in cabecalhos(caixa, procurar_emails(caixa, "ALL")[:200]) if item not in recentes]
+    for campo in (("assunto",) if so_assunto else ("nome", "origem", "assunto")):
+        if achado := next((item for item in lista if combina(item[campo])), None):
+            return achado
+    if not so_assunto:  # o microfone pode ter entendido o nome um pouco diferente
+        parecido = lambda item: max([difflib.SequenceMatcher(None, sem_enfeite(alvo), parte).ratio()
+                                     for parte in [sem_enfeite(item["nome"]), *sem_enfeite(item["nome"]).split()]] or [0])
+        melhor = max(lista, key=parecido, default=None)
+        if melhor and len(alvo) > 3 and parecido(melhor) >= 0.7:
+            return melhor
+    for onde in ("subject",) if so_assunto else ("from", "subject"):  # os antigos: quem procura é o Gmail
+        caixa.literal = f"{onde}:({sem_enfeite(alvo)})".encode()
+        _, dados = caixa.uid("SEARCH", "CHARSET", "UTF-8", "X-GM-RAW")
+        if numeros := (dados[0] or b"").split():
+            return next(iter(cabecalhos(caixa, [numeros[-1].decode()])), None)
+    return None
+
+
+def ler_email_inteiro(caixa, item):
+    global email_lido
+    _, partes = caixa.uid("FETCH", item["uid"], "(BODY.PEEK[]<0.400000>)")
+    dados = next((parte[1] for parte in partes if isinstance(parte, tuple)), None)
+    if not dados:
+        falar("Não consegui abrir esse e-mail.")
+        return
+    texto, email_lido = texto_do_email(email.message_from_bytes(dados)), item
+    falar(f"De {item['nome']}: {item['assunto']}.", pessoal=True)
+    if not texto:
+        falar("Esse e-mail só tem imagens ou anexos.")
+        return
+    corrido = " ".join(linha if re.search(r"[.!?:;,]$", linha) else linha + "." for linha in texto.splitlines())
+    if len(corrido) <= 900:
+        falar(corrido, pessoal=True)
+        return
+    print(texto[:6000])
+    corte = max(corrido.rfind(fim, 300, 800) for fim in (". ", "! ", "? "))
+    falar(corrido[:corte + 1 if corte > 0 else 800], escrever=False, pessoal=True)
+    falar("O e-mail continua. O texto está na janela.")
+
+
+def marcar_como_lidos(numeros):
+    try:
+        with abrir_caixa(mexer=True) as caixa:
+            for i in range(0, len(numeros), 500):  # em partes, para não passar do limite do Gmail
+                if caixa.uid("STORE", ",".join(numeros[i:i + 500]), "+FLAGS.SILENT", r"(\Seen)")[0] != "OK":
+                    raise OSError("o Gmail recusou")
+        falar("Pronto. Marquei como lido." if len(numeros) == 1 else f"Pronto. Marquei {len(numeros)} e-mails como lidos.")
+    except Exception as erro:
+        print(f"Erro no e-mail: {erro}")
+        falar("Não consegui marcar todos como lidos." if len(numeros) > 1 else "Não consegui marcar como lido.")
+
+
+SOBRA_DE_EMAIL = r"(?:[, ]+(?:por favor|agora|aí|(?:pra|para) mim|jarvis|inteiro|completo|todo))+$"
+
+
+def qual_email(texto):
+    """Tira "o meu e-mail novo do" e deixa só o que diz qual é."""
+    texto = re.sub(EMAIL + r"|\b(?:não lidos?|novos?|nov[oa] que chegou|mensagem)\b", " ", texto)
+    texto = re.sub(SOBRA_DE_EMAIL, "", " ".join(texto.split()))
+    return re.sub(r"^(?:(?:o|a|os|as|meu|meus|esse|este|esses|um|no|número|numero|ness[ae]|dess[ae]) ?\b)+", "", texto.strip(" .,!?")).strip()
+
+
+def comando_de_email(comando):
+    """Ler o e-mail pedido e marcar como lido. Devolve False se não for com ele."""
+    global esperando_sim
+    comando = " ".join(comando.split()).strip(" .,!?")
+    lendo = LER_EMAIL.match(comando)
+    marcando = MARCAR_LIDO.fullmatch(comando)
+    fala_de_email, acabou_de_ouvir = re.search(EMAIL, comando), time.time() - max(emails_quando, 0) < 120
+    if marcando:
+        qual = qual_email(marcando["qual"])
+        todos = re.search(r"\b(?:tod[oa]s?|tudo|e-?mails)\b", marcando["qual"]) and not re.search(r"\b(?:do|da|de|sobre) \w", qual)
+    elif not lendo or re.search(ANOTAR, comando):
+        return False
+    else:
+        qual, todos = qual_email(lendo["qual"]), False
+        if not fala_de_email:  # "lê o segundo", "o do Nubank": só logo depois de ouvir a lista
+            if not acabou_de_ouvir or not (numero_falado(qual) or re.match(r"(?:último|do|da|de|sobre)\b", qual)):
+                return False
+        elif not qual and re.search(r"\be-?mails\b", comando):
+            return False  # "lê meus e-mails": a lista de sempre
+    if not os.path.exists(ARQUIVO_EMAIL):
+        ler_emails()
+        return True
+    try:
+        if todos:
+            with abrir_caixa() as caixa:
+                numeros = procurar_emails(caixa, "UNSEEN")
+            if not numeros:
+                falar("Nenhum e-mail novo.")
+                return True
+            falar(f"{'São' if len(numeros) > 1 else 'É só'} {len(numeros)} não lido{'s' if len(numeros) > 1 else ''} na caixa de entrada. Posso marcar como lido{'s' if len(numeros) > 1 else ''}?")
+            esperando_sim = "marcar os e-mails", numeros, time.time() + 30
+            return True
+        if marcando and not qual:
+            item = email_lido
+            if not item:
+                falar("Qual deles? Diga, por exemplo: marca o primeiro como lido.")
+                return True
+        else:
+            with abrir_caixa() as caixa:
+                if qual:
+                    item = escolher_email(caixa, qual)
+                elif acabou_de_ouvir and len(emails_vistos) == 1:
+                    item = emails_vistos[0]
+                else:
+                    novos = procurar_emails(caixa, "UNSEEN")
+                    item = cabecalhos(caixa, novos)[0] if len(novos) == 1 else None
+                if item and not marcando:
+                    ler_email_inteiro(caixa, item)
+            if not item and not qual:
+                ler_emails()  # há mais de um: fala quais são
+                return True
+        if not item:
+            falar("Não encontrei esse e-mail.")
+        elif marcando:
+            marcar_como_lidos([item["uid"]])
+    except Exception as erro:
+        print(f"Erro no e-mail: {erro}")
+        falar("Não consegui acessar o e-mail.")
+    return True
 
 
 def tocar_musica(nome):
@@ -1645,6 +1871,7 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
          "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
+         "meus e-mails  ·  lê o e-mail do (nome)  ·  marca todos os e-mails como lidos",
          "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
          "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
 
@@ -2258,6 +2485,9 @@ def comando_de_abrir(comando):
 # ---------- Controlar o computador ----------
 CORTESIA = (r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|já|jarvis|é|pra|para|ped\w+|falei|mandei|"
             r"disse|(?:es)?tou|tô|ei) )*")
+LER_EMAIL = re.compile(CORTESIA + r"(?:l[êe]r?|leia|abr\w+|mostr\w+|fal(?:a|ar|e)|(?:me )?(?:diz|diga|conta)|o que (?:diz|fala|tem|está escrito|tá escrito)|(?=(?:o|a) (?:do|da|de|primeir|segund|terceir)))\b"
+                       r"(?: (?:pra|para) mim)? ?(?:(?:no|na|n?ess[ae]) )?(?P<qual>.+)")
+MARCAR_LIDO = re.compile(CORTESIA + r"(?:marc|coloc|bot|deix|põe)\w* ?(?P<qual>.*?) ?(?:como|de) (?:já )?lid[oa]s?(?P<resto>(?: (?:por favor|agora|aí|jarvis|(?:pra|para) mim|(?:(?:n?[oa]s?|do|meus?) )*(?:e-?mails?|gmail)))*)")
 FECHAR = re.compile(CORTESIA + r"(?P<acao>fech(?:a|ar|e|ou)|minimiz(?:a|ar|e)) (?P<nome>.+)")
 # Estes verbos servem para outras coisas: só valem com o nome de um programa
 ENCERRAR_PROGRAMA = re.compile(CORTESIA + r"(?:encerr\w+|finaliz\w+|termin\w+|mat(?:a|ar|e)|tir(?:a|ar|e)|deslig\w+|sa(?:i|ir|ia)(?= d[oae]\b)) (?P<nome>.+)")
@@ -2268,7 +2498,7 @@ BLOQUEAR = re.compile(CORTESIA + r"(?:bloque\w+|tranc\w+|trav\w+) (?:(?:o|a|meu|
 ENERGIA = re.compile(CORTESIA + r"(?P<acao>deslig\w+|reinici\w+|suspend\w+|hibern\w+|(?:coloc\w+|bot\w+|põe) (?=.*\b(?:dormir|suspender|suspensão)\b)) ?"
                      r"(?:(?:o|a|meu|minha) )?(?:computador|pc|máquina|windows|notebook)\b(?P<resto>.*)")
 NAO_DESLIGAR = re.compile(r"\b(?:cancel\w+|par[ae]r?|não|desist\w+|esque[cç]\w+)\b.*\b(?:deslig\w+|reinici\w+|suspen\w+)\b")
-CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|confirmo|confirmado|com certeza|positivo|ok|tá|manda ver|desligar?|reiniciar?|suspender?|"
+CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|confirmo|confirmado|com certeza|positivo|ok|tá|manda ver|desligar?|reiniciar?|suspender?|marcar?|"
                        r"por favor|jarvis|senhor)[, ]*)+")
 SO_EDUCACAO = re.compile(r"(?:(?:por favor|jarvis|senhor)[, ]*)+")
 NAVEGADORES = {"opera", "chrome", "msedge", "firefox", "brave", "vivaldi"}
@@ -2445,6 +2675,9 @@ def comando_do_computador(comando):
         acao, quando, _ = esperava
         if acao == "forçar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             forcar_fechamento(*quando)
+            return True
+        if acao == "marcar os e-mails" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            marcar_como_lidos(quando)
             return True
         if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             if quando:
@@ -3169,10 +3402,10 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (comando_de_modo(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_modo(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando)
+    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -4078,7 +4311,9 @@ class Janela:
                 ("Repetir a última fala", lambda: self.enviar("repete")),
                 ("Histórico de pesquisas", lambda: self.pedir("histórico")),
                 ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")),
-                ("Meus modos", lambda: self.pedir("meus modos")))
+                ("Meus modos", lambda: self.pedir("meus modos")), None,
+                ("Ler meus e-mails", lambda: self.pedir("meus e-mails")),
+                ("Marcar todos os e-mails como lidos", lambda: self.pedir("marca todos os e-mails como lidos")))
 
     def opcoes_musica(self):
         return (("Escolher uma música...", self.escolher_musica), None,
@@ -4858,7 +5093,7 @@ def trabalhar(janela):
                     global modo_ligado
                     ativo = executar(comando)
                     if montando_modo or esperando_sim:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
-                        conversando = falado
+                        conversando = falado or bool(microfone and janela.ouvindo)
                     elif modo_ligado:
                         conversando = False
                     modo_ligado = False
