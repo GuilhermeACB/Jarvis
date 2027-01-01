@@ -8,6 +8,7 @@ import collections
 import ctypes
 import datetime
 import email
+import concurrent.futures
 import difflib
 import hashlib
 import html
@@ -1130,7 +1131,7 @@ def tocar_spotify(nome, abertura="Tocando "):
         abrir_app(f"spotify:search:{termo}", f"https://open.spotify.com/search/{termo}")
         return
     try:
-        faixas = api_spotify("GET", f"/search?type=track&limit=1&q={termo}")["tracks"]["items"]
+        faixas = achar_faixa(nome)
         if not faixas:
             falar("Não encontrei essa música.")
             return
@@ -1330,20 +1331,190 @@ def musica_do_gosto(comando, respondendo=False):
     if not (MUSICA_DO_GOSTO.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
         return False
     genero = next((nome for nome, jeitos in GENERO.items() if re.search(rf"\b(?:{jeitos})\b", comando)), None)
-    if not genero and random.random() < 0.75:  # roqueiro: sem pedir estilo, três em cada quatro são rock
-        genero = "rock"
-    todas = [nome for chave, nomes in GOSTO.items() if genero in (None, chave) for nome in nomes]
-    tocadas = [nome for nome in ler_ajustes().get("do_gosto", []) if isinstance(nome, str)]
-    recentes = [nome for nome in tocadas if nome in todas][-min(15, len(todas) - 1):]
-    escolhida = random.choice([nome for nome in todas if nome not in recentes])
-    musica, artista = escolhida.split(" | ")
-    salvar_ajuste("do_gosto", (tocadas + [escolhida])[-15:])
+    lista = escolher_do_gosto(genero, 1 if "youtube" in comando else 8)
+    musica, artista = lista[0].split(" | ")
     if "youtube" in comando:
         falar(f"Essa é das minhas: {musica}, de {artista}")
         tocar_musica(f"{musica} {artista}")
     else:
-        tocar_spotify(f"track:{musica} artist:{artista}", random.choice(ABERTURAS) if jeito_de_amigo() else "Minha sugestão: ")
+        tocar_do_gosto(lista, random.choice(ABERTURAS) if jeito_de_amigo() else "Minha sugestão: ")
     return True
+
+
+def escolher_do_gosto(genero, quantas):
+    """Várias do gosto dele, começando pelas que não tocam há mais tempo. Sem estilo pedido, três em cada quatro são rock."""
+    tocadas = [nome for nome in ler_ajustes().get("do_gosto", []) if isinstance(nome, str)]
+    lista = []
+    for _ in range(quantas):
+        estilo = genero or ("rock" if random.random() < 0.75 else None)
+        todas = [nome for chave, nomes in GOSTO.items() if estilo in (None, chave) for nome in nomes if nome not in lista]
+        if not todas:
+            break
+        novas = [nome for nome in todas if nome not in tocadas]
+        lista.append(random.choice(novas) if novas else min(todas, key=lambda nome: len(tocadas) - tocadas[::-1].index(nome)))
+    salvar_ajuste("do_gosto", (tocadas + lista)[-24:])
+    return lista
+
+
+def tocar_do_gosto(lista, abertura):
+    """Toca a lista em sequência. Os endereços achados ficam guardados, para as próximas vezes começarem na hora."""
+    if not os.path.exists(ARQUIVO_ID):
+        tocar_spotify(lista[0].replace(" | ", " "), abertura)
+        return
+    guardados = ler_ajustes().get("faixas", {})
+    guardados = guardados if isinstance(guardados, dict) else {}
+
+    def achar(nome):
+        if nome not in guardados:
+            musica, artista = nome.split(" | ")
+            achadas = buscar_no_spotify("track", f"track:{musica} artist:{artista}")
+            return nome, achadas[0]["uri"] if achadas else None
+        return nome, guardados[nome]
+
+    def sem_parar(nome):
+        try:
+            return achar(nome)
+        except Exception:  # uma que falhe não pode impedir as outras
+            return nome, None
+
+    try:
+        token_spotify()  # antes das buscas ao mesmo tempo, para renovar o acesso uma vez só
+        with concurrent.futures.ThreadPoolExecutor(4) as grupo:
+            achadas = [(nome, uri) for nome, uri in grupo.map(sem_parar, lista) if uri]
+        if not achadas:
+            falar("Não consegui tocar no Spotify.")
+            return
+        if any(nome not in guardados for nome, _ in achadas):
+            salvar_ajuste("faixas", {**guardados, **dict(achadas)})
+        aparelho = dispositivo_spotify()
+        if not aparelho:
+            falar("Abra o Spotify neste computador e peça de novo.")
+            return
+        musica, artista = achadas[0][0].split(" | ")
+        falar(f"{abertura}{musica}, de {artista}")
+        api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"uris": [uri for _, uri in achadas]})
+    except Exception as erro:
+        print(f"Erro no Spotify: {erro}")
+        falar("Não consegui tocar no Spotify.")
+
+
+# ---------- Mais do Spotify: fila, artista, álbum, o que está tocando ----------
+_TOCA = r"(?:(?:jarvis|agora|então|cara|por favor|você|pode|eu quero|quero|queria|que|ouvir|escutar) )*(?:(?:to(?:c|qu)|coloc|coloqu|bot|põe|pôr|adicion|acrescent|mand|solt)\w* )?(?:aí |pra mim |para mim )?"
+_FIM = r"(?: (?:aí|agora|por favor|pra mim|para mim|no spotify|do spotify|jarvis))*"
+NA_FILA = re.compile(_TOCA + r"(?:a (?:música|musica) )?(?P<a>.+?) (?:na|pra|para a|à) (?:fila|sequência)(?: de (?:músicas?|reprodução))?" + _FIM +
+                     r"|(?:(?:e )?(?:depois|em seguida|na sequência)(?: d?(?:essa|dessa|desta|esta|isso|disso)(?: (?:música|musica|aí))?)?,? )(?:to(?:c|qu)|coloc|coloqu|bot|põe)\w* (?:a (?:música|musica) )?(?P<b>.+?)" + _FIM)
+DO_ARTISTA = re.compile(_TOCA + r"(?:(?:só|as|uma?s|algumas|mais) )*(?:(?:músicas|musicas|sons|coisas|sucessos) (?:do|da|de|dos|das)|(?:o|a) (?:artista|banda|cantora?|grupo|dupla)) (?P<nome>.+?)" + _FIM)
+DO_ALBUM = re.compile(_TOCA + r"(?:o |um )?(?:álbum|album|disco|cd) (?:do |da |de )?(?P<nome>.+?)" + _FIM)
+QUE_MUSICA = re.compile(r"(?:(?:jarvis|e|me|fala|diz|cara|mano|aí) )*(?:(?:que|qual) (?:é )?(?:a |o )?(?:nome (?:da |dessa |desta )?)?(?:música|musica|som|faixa)?(?: (?:é|que))*(?: (?:essa|esta|esse|está|tá|tocando|aí|agora|a|o nome|dela))*|"
+                        r"(?:o )?que (?:é que )?(?:está|tá) tocando|quem (?:é que )?(?:está |tá )?(?:canta(?:ndo)?|toca(?:ndo)?)(?: (?:essa|esta|isso|aí|agora|a))*(?: (?:música|musica|som))?|(?:de )?quem é (?:essa|esta|esse) (?:música|musica|som))(?: (?:aí|agora|jarvis))*")
+_LIGA = r"(?:(?:jarvis|você|pode|quero|que|deix|coloc|coloqu|bot|põe|lig|ativ|o|a|as|no|em|essa|esta|na|toc|toqu)\w* )*"
+ALEATORIO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da )*)?" + _LIGA + r"(?:(?:modo |ordem )?(?:aleatório|aleatória|shuffle)|embaralh\w*(?: (?:as|a|músicas|playlist|fila))*)" + _FIM)
+REPETICAO = re.compile(r"(?P<tira>(?:tir|desl|desativ|par|sem)\w* (?:de |o |do |da |a )*)?" + _LIGA + r"(?:(?:repet\w*|loop) (?:(?:essa|esta|a|da|dessa|sem parar) ?)*(?:música|musica|faixa|som)(?: sem parar)?|(?:música|musica|faixa|som) (?:em |no |na )?(?:loop|repetição|repetindo|repetir|pra repetir|para repetir)|(?:em |no )?(?:modo )?(?:loop|repetição))" + _FIM)
+
+
+def buscar_no_spotify(tipo, termo, limite=1):
+    return [item for item in api_spotify("GET", f"/search?type={tipo}&limit={limite}&q={urllib.parse.quote(termo)}")[tipo + "s"]["items"] if item]
+
+
+def parecidos(a, b):
+    a, b = sem_enfeite(a).replace(" ", ""), sem_enfeite(b).replace(" ", "")
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0
+
+
+def achar_faixa(nome):
+    """A faixa que mais parece com o que foi pedido, entre as cinco primeiras. A primeira costuma ser a mais famosa: só perde para uma claramente mais parecida. Lista vazia se não houver."""
+    def nota(item):
+        titulo = re.sub(r"\s*[(\[].*?[)\]]|\s+-\s.*", "", item["name"]) or item["name"]
+        titulo, artista = re.sub(r"(?i)\bpt\b\.?", "parte", titulo), item["artists"][0]["name"]
+        return max(0.9 * parecidos(nome, artista), *(parecidos(pedido, texto) for pedido in (nome, re.sub(r"\b(?:do|da|de|dos|das)\b", "", nome)) for texto in (titulo, f"{titulo} {artista}", f"{artista} {titulo}")))
+
+    faixas = buscar_no_spotify("track", nome, 5)
+    if not faixas:
+        return []
+    nome = re.sub(r"\bpt\b\.?", "parte", nome)
+    notas = [nota(item) - 0.03 * posicao for posicao, item in enumerate(faixas)]
+    melhor = max(range(len(faixas)), key=notas.__getitem__)
+    return [faixas[melhor] if notas[melhor] >= max(0.6, notas[0] + 0.2) else faixas[0]]
+
+
+CLIMAS = r"(?:treino|treinar|academia|festa|churrasco|balada|dormir|estudar|estudo|relaxar|relax|jogar|jogo|viagem|carro|trabalho|trabalhar|natal|ano novo|praia|amor|dor de cotovelo|sofrência|anos? \d+|\d+)"
+
+
+def mais_do_spotify(comando):
+    """Fila, artista, álbum, aleatório, repetição e "que música é essa?". Devolve False se não for nada disso."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if re.search(ANOTAR, comando) or "youtube" in comando:
+        return False
+    pergunta, fila, album = QUE_MUSICA.fullmatch(comando), NA_FILA.fullmatch(comando), DO_ALBUM.fullmatch(comando)
+    artista = None if fila or album or re.search(PLAYLIST, comando) else DO_ARTISTA.fullmatch(comando)
+    aleatorio, repetir = ALEATORIO.fullmatch(comando), REPETICAO.fullmatch(comando)
+    if pergunta and not re.search(r"músic|music|som|faixa|toca|cant", comando):
+        pergunta = None
+    if (album or artista) and not re.search(r"\b(?:to(?:c|qu)\w+|coloc\w+|coloqu\w+|bot\w+|põe|ouvir|escutar|solta|manda)\b", comando):
+        album = artista = None  # "o disco da banda tal" solto é pergunta ou conversa
+    if artista and re.search(r"\b(?:seu|teu) gosto\b|\bvocê\b", artista["nome"]):
+        artista = None
+    if not (pergunta or fila or album or artista or aleatorio or repetir):
+        return False
+    if not os.path.exists(ARQUIVO_ID):
+        falar("Falta configurar o Spotify.")
+        return True
+    try:
+        if pergunta:
+            faixa = estado_spotify().get("item") or {}
+            if faixa.get("artists"):
+                falar(f"É {faixa['name']}, de {' e '.join(item['name'] for item in faixa['artists'][:2])}.")
+            else:
+                falar("Não vi nenhuma música tocando no Spotify.")
+        elif aleatorio or repetir:
+            tirar = bool((aleatorio or repetir)["tira"])
+            if not estado_spotify().get("device"):
+                falar("Não há música tocando no Spotify.")
+            elif aleatorio:
+                api_spotify("PUT", "/me/player/shuffle?state=" + ("false" if tirar else "true"))
+                falar("Tirei do aleatório." if tirar else "Coloquei no aleatório.")
+            else:
+                api_spotify("PUT", "/me/player/repeat?state=" + ("off" if tirar else "track"))
+                falar("Parei de repetir." if tirar else "Essa vai ficar repetindo.")
+        elif fila:
+            nome = fila["a"] or fila["b"]
+            achadas = achar_faixa(nome)
+            if not achadas:
+                falar("Não encontrei essa música.")
+            elif not estado_spotify().get("device"):  # nada tocando: não há fila, então começa por ela
+                tocar_spotify(nome)
+            else:
+                api_spotify("POST", "/me/player/queue?uri=" + urllib.parse.quote(achadas[0]["uri"]))
+                falar(f"Coloquei na fila: {achadas[0]['name']}, de {achadas[0]['artists'][0]['name']}.")
+        else:
+            tocar_artista_ou_album("album" if album else "artist", (album or artista)["nome"])
+    except Exception as erro:
+        print(f"Erro no Spotify: {erro}")
+        falar("Não consegui fazer isso no Spotify.")
+    return True
+
+
+def tocar_artista_ou_album(tipo, nome):
+    achados = buscar_no_spotify(tipo, nome, 5)
+    if tipo == "artist":
+        if re.fullmatch(rf"(?:{CLIMAS}|{'|'.join(GENERO.values())})(?: .*)?", nome):  # "músicas de treino" não é artista
+            tocar_playlist(nome)
+            return
+        achado = max(achados, key=lambda item: parecidos(nome, item["name"]), default=None)
+        if not achado or parecidos(nome, achado["name"]) < 0.8:
+            tocar_playlist(nome)
+            return
+    else:
+        achado = achados[0] if achados else None
+    if not achado:
+        falar("Não encontrei esse álbum.")
+        return
+    aparelho = dispositivo_spotify()
+    if not aparelho:
+        falar("Abra o Spotify neste computador e peça de novo.")
+        return
+    falar(f"Tocando {achado['name']}" if tipo == "artist" else f"Tocando o álbum {achado['name']}, de {achado['artists'][0]['name']}")
+    api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho), {"context_uri": achado["uri"]})
 
 
 def comando_de_musica(comando):
@@ -2061,6 +2232,7 @@ def mudar_volume(comando):
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  coloca a voz do (nome)  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
+         "que música é essa  ·  coloca (música) na fila  ·  toca músicas do (artista)  ·  toca o álbum (nome)",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
@@ -3898,10 +4070,10 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (mais_do_spotify(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
