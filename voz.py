@@ -46,7 +46,7 @@ PADRAO = {
     "modelo_eleven": "eleven_flash_v2_5",
     "velocidade": 0.92,
     "volume": 1.0,
-    "eco": 0.6,                      # eco de garagem; 0 desliga
+    "eco": 0.25,                     # eco de garagem; 0 desliga
     "estabilidade": 0.60,
     "similaridade": 0.80,
     "estilo": 0.10,

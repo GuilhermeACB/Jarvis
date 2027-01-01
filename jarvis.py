@@ -2395,8 +2395,36 @@ class Pesquisador:
             mostrar()
 
 
-ECO = re.compile(r"(?:(?:por favor|você|pode|quero|agora|que|fala|fale|jarvis) )*(?:(?:tir|remov|deslig|desativ|lig|ativ|coloc|coloqu|bot|põe|deix|aument|diminu|abaix|reduz|volt|par)\w* )?"
-                 r"(?:(?:o|a|de|com|um|mais|menos|sem|do|na|pouco|pouquinho) )*(?:eco|efeito (?:da |de )?(?:garagem|voz|eco|filme)|voz de (?:garagem|filme))(?: (?:da|na|de|sua|tua|voz|garagem|aí|agora|por favor))*")
+_ECO_ANTES = (r"(?:(?:por favor|você|tu|pode|podia|consegue|quero|queria|agora|que|eu|então|cara|mano|fala|fale|jarvis|está|tá|ficou|ainda|é|a (?:sua |tua )?voz|com|aí|só|dá (?:uma|para|pra)) )*"
+              r"(?:(?:tir|remov|deslig|desativ|lig|ativ|coloc|coloqu|bot|põe|deix|aument|diminu|abaix|baix|reduz|volt|diminuíd)\w* )?(?:(?:o|a|de|do|da|com|um|uma|esse|essa|mais|menos|muito|muita|demais|sem|na|pouco|pouquinho|bocado|tanto) )*")
+_ECO_DEPOIS = r"(?: (?:da|na|de|do|sua|tua|voz|garagem|aí|agora|demais|um|pouco|pouquinho|mais|menos|cara|mano|por favor|jarvis|pra mim|para mim))*"
+ECO = re.compile(_ECO_ANTES + r"(?:ecos?|ecozinho|echo|efeito (?:da |de )?(?:garagem|voz|eco|filme)|voz de (?:garagem|filme))" + _ECO_DEPOIS)
+# O microfone costuma escrever outra palavra no lugar de "eco": só vale se for para mudar a quantidade
+ECO_TROCADO = re.compile(r"(?=.*\b(?:mais|menos|muit[oa]|diminu\w*|abaix\w*|reduz\w*|aument\w*|tir\w*)\b)" + _ECO_ANTES + r"(?:água|ego|eca|é co|egos|éco|seco|oco|beco|equo)" + _ECO_DEPOIS)
+# Logo depois de mexer no eco, dá para dizer só "mais um pouco" ou "diminui mais"
+ECO_DE_NOVO = re.compile(r"(?:(?:ainda|está|tá|agora|só|não|pode|jarvis|um|mais|menos|pouco|pouquinho|muito|demais|bem|outra vez|de novo|diminu\w*|abaix\w*|reduz\w*|aument\w*|tir\w*|aí|isso|cara|por favor) ?)+")
+mexeu_no_eco = (0, 0)   # (quando, sentido: -1 menos, 1 mais)
+
+
+def mudar_eco(comando):
+    global mexeu_no_eco
+    eco, antes = locutor.config["eco"], mexeu_no_eco[1] if time.time() - mexeu_no_eco[0] < 60 else 0
+    diminuir = re.search(r"\b(?:menos|diminu\w*|abaix\w*|baix\w*|reduz\w*|muit[oa]|demais|tanto)\b", comando)
+    aumentar = re.search(r"\b(?:aument\w*|mais)\b", comando) and not diminuir
+    if not (diminuir or aumentar) and antes:
+        diminuir, aumentar = antes < 0, antes > 0
+    elif aumentar and antes < 0 and not re.search(r"\b(?:aument\w*|ecos?)\b", comando):
+        diminuir, aumentar = True, False  # "mais um pouco", depois de diminuir, é diminuir mais
+    tirar, pouco = (re.search(jeito, comando) for jeito in (r"\b(?:tir|remov|deslig|desativ)\w*\b|\bsem\b", r"\b(?:pouco|pouquinho|bocado)\b"))
+    if tirar and pouco:
+        diminuir, aumentar = True, False
+    elif tirar:
+        locutor.mudar(eco=0)
+        falar("Tirei o eco da voz.")
+        return
+    mexeu_no_eco = time.time(), -1 if diminuir else 1
+    locutor.mudar(eco=max(0.05, eco - 0.1) if diminuir else eco + 0.1 if aumentar and eco else eco or 0.25)
+    falar("Assim está melhor?")
 
 
 def comando_de_voz(comando):
@@ -2424,11 +2452,9 @@ def comando_de_voz(comando):
             locutor.repetir()
         else:
             falar("Ainda não disse nada para repetir.")
-    elif ECO.fullmatch(comando):
-        eco, tirar = locutor.config["eco"], re.search(r"\b(?:tir|remov|desl|desat|par|sem)\w*\b", comando)
-        menos = re.search(r"\b(?:menos|diminu\w*|abaix\w*|reduz\w*)\b", comando)
-        locutor.mudar(eco=0 if tirar else max(0.1, eco - 0.15) if menos else eco + 0.15 if eco and re.search(r"\b(?:mais|aument\w*)\b", comando) else eco or 0.6)
-        falar("Tirei o eco da voz." if tirar else "Assim está melhor?")
+    elif ECO.fullmatch(comando) or ECO_TROCADO.fullmatch(comando) or (
+            time.time() - mexeu_no_eco[0] < 60 and ECO_DE_NOVO.fullmatch(comando) and re.search(r"\b(?:mais|menos|muito|demais|diminu|abaix|reduz|aument|tir)", comando)):
+        mudar_eco(comando)
     elif achado := re.search(r"^fal[ae]r? (?:um pouco )?mais (devagar|lento|rápido|depressa|alto|baixo)$", comando):
         campo, passo = {"devagar": ("velocidade", -0.08), "lento": ("velocidade", -0.08), "rápido": ("velocidade", 0.08),
                         "depressa": ("velocidade", 0.08), "alto": ("volume", 0.15), "baixo": ("volume", -0.15)}[achado[1]]

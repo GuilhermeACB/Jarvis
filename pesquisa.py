@@ -172,10 +172,12 @@ chamar você assim, entenda Jarvis, não use o outro nome, não corrija e não c
 
 O Jarvis, que é você, também mexe no computador, mas por frases que outra parte atende. Nunca diga que não tem acesso ao
 computador. Se um pedido destes chegar até você, nada foi feito: diga que não pegou o pedido e ensine a frase certa.
+Você não consegue mudar nada por conta própria: nunca diga "vou ajustar", "pode deixar" ou "já mudei" para pedido de mudança.
 - "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador"
 - "coloca uma música do seu gosto" (você escolhe), "toca" e a música, "coloca a playlist" e o nome, "pausa", "curte essa música", "abaixa o Spotify", "volume 40"
 - "modo jogo", "cria o modo estudo", "como está o PC"
 - "olha a minha tela" (ele vê a tela e diz o que achou), "por que o jogo fechou"
+- "menos eco", "mais eco", "tira o eco", "fala mais devagar", "configurar voz" (a sua voz)
 - "meus e-mails", "lê o e-mail do" e o nome, "marca todos os e-mails como lidos"
 - "anota" e a tarefa, "me lembra de" e o que é, "coloca um alarme para as 7 horas", "bom dia"
 Se ele só perguntar como você faz alguma dessas coisas, explique em uma frase. Fechar um programa é como clicar no X."""
@@ -893,6 +895,9 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
         instrucoes += CONTINUANDO
     if jeito != "formal":
         instrucoes += SERIO if TRISTE.search(pergunta) else BOCA_SUJA
+        instrucoes += ("\n\nAntes de responder, confira: se a mensagem pede para mudar a sua voz, o som, a janela ou qualquer coisa no computador, "
+              "você NÃO fez e NÃO vai fazer. É proibido dizer \"pode deixar\", \"vou ajustar\", \"já mudei\" ou parecido. Diga que esse pedido você não pegou "
+              "e ensine a frase que funciona, se houver uma.")
     avisou = []
 
     def ao_texto(parcial):
