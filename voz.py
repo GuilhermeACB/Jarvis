@@ -68,7 +68,7 @@ VOZES_FISH = {  # só vozes marcadas como licenciadas no site, da mais grave par
     "57392b49b51147af91982783119e238e": "Ricardo Riko, calmo e pausado",
     "d0e8a87bcf674fa092d458f2af4f4900": "Fernando Will, expressivo",
 }
-AMOSTRA = "Boa noite. Estou à sua disposição. Há um pequeno detalhe que merece sua atenção."
+AMOSTRA = "E aí, beleza? Essa é a minha voz. Pô, ficou maneiro demais! Bora testar?"
 
 
 class Cancelado(Exception):
@@ -504,6 +504,33 @@ class ElevenLabs:
             emitir_pcm(resposta, emitir)
 
 
+# Emoção de cada frase: o primeiro padrão que combinar vale. A Fish Audio lê o que está entre colchetes como direção, sem falar.
+EMOCOES = tuple((re.compile(padrao, re.I), direcao) for padrao, direcao in (
+    (r"\bsinto muito\b|\bmeus sentimentos\b|\bluto\b|\bfaleceu\b|\bmorreu\b|\bbarra pesada\b|\bdesabafar\b", "gentle, compassionate"),
+    (r"^atenção\b|\bperigo|\bcuidado\b|\bemergência\b|o que não estiver salvo se perde", "serious"),
+    (r"\b(?:ha){2,}|\b(?:he){2,}|\bk{3,}", "laughing"),
+    (r"\bfoi mal\b|^ih\b|^pô, (?:não|essa eu)|\bque pena\b|\binfelizmente\b|^ó, falta\b", "apologetic, casual"),
+    (r"\bbora\b|solta o som|\bbrab[ao]\b|^aí sim|^boa!|\bdemais!|\bmaneir|é pra já|\bparabéns\b|\buhu|\bshow\b", "excited"),
+    (r"^(?:fala|e aí|opa|valeu|falou|tamo junto|é nóis|demorou|fechou|beleza|suave|prontinho|feito|tá na mão|bom dia|boa tarde|boa noite)\b", "cheerful, friendly"),
+    (r"^(?:ué|nossa|caramba|sério|eita|caraca)\b", "surprised")))
+
+
+def com_emocao(texto, tom="normal"):
+    """Põe a direção no começo de cada frase em que o sentimento muda. Num assunto triste, nada de animação no resto."""
+    frases = re.findall(r".+?(?:[.!?…]+(?=\s|$)|$)\s*", texto, re.S)
+    triste, saida, antes = bool(EMOCOES[0][0].search(texto)), [], ""
+    for frase in frases:
+        if triste:
+            direcao = EMOCOES[0][1]
+        elif tom == "alerta":
+            direcao = "serious"
+        else:
+            direcao = next((item for padrao, item in EMOCOES if padrao.search(frase.strip())), "conversational, friendly")
+        saida.append((f"[{direcao}] " if direcao != antes else "") + frase)
+        antes = direcao
+    return "".join(saida)
+
+
 def falha_de_rede(erro):
     if isinstance(erro, TimeoutError) or isinstance(getattr(erro, "reason", None), TimeoutError):
         return FalhaVoz("o modelo grátis demorou demais para responder", 300)
@@ -521,7 +548,8 @@ class FishAudio:
         if not chave:
             raise FalhaVoz("falta conectar a chave em Ajustes, Voz do Jarvis", 86400)
         # O modelo grátis não aceita mudar a velocidade. Colchetes seriam lidos como instrução de emoção.
-        corpo = {"text": re.sub(r"[\[\]<>]", " ", por_extenso(texto)), "reference_id": config["voz_fish"], "format": "pcm",
+        limpo = re.sub(r"\bk{3,}\b", "ha ha ha", re.sub(r"[\[\]<>]", " ", por_extenso(texto)), flags=re.I)
+        corpo = {"text": com_emocao(limpo, tom), "temperature": 0.8, "reference_id": config["voz_fish"], "format": "pcm",
                  "sample_rate": TAXA, "latency": "balanced"}
         pedido = urllib.request.Request(API_FISH + "/v1/tts", data=json.dumps(corpo).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + chave, "model": MODELO_FISH})
@@ -680,12 +708,14 @@ class Locutor:
         if self.ligada:
             CONEXAO.aquecer()
 
-    def preparar(self, texto, tom="normal"):
-        """Começa a gerar já, para o som sair assim que for a hora de falar."""
+    def preparar(self, texto, tom="normal", pessoal=False):
+        """Começa a gerar já, para o som sair assim que for a hora de falar. Texto pessoal não vai para a Fish Audio."""
         texto = limpar(texto)
         if not self.ligada or not re.search(r"\w", texto):
             return
         config, minha, fila = dict(self.config), self.vez, queue.Queue()
+        if pessoal and config["provedor"] == "fish":
+            config["provedor"] = "gratis"
         fim = {"provedores": set(), "faltou": "", "falha": ""}
         self.adiantada = self.igual(texto, tom, config, minha), fila, fim
         threading.Thread(target=self.gerar, args=(texto, tom, minha, config, fila, fim), daemon=True).start()
@@ -726,7 +756,7 @@ class Locutor:
     # Geração, em outra linha de execução
     def arquivo_guardado(self, texto, config, tom):
         voz = {"elevenlabs": config["voz_eleven"] + config["modelo_eleven"],
-               "fish": config["voz_fish"]}.get(config["provedor"], config["voz_gratis"])
+               "fish": config["voz_fish"] + " emoção 1"}.get(config["provedor"], config["voz_gratis"])
         chave = json.dumps([voz, VOZES_GRATIS.get(voz), tom, config["velocidade"], config["estabilidade"],
                             config["similaridade"], config["estilo"], texto])
         return os.path.join(PASTA_CACHE, hashlib.sha256(chave.encode()).hexdigest()[:20] + ".pcm")

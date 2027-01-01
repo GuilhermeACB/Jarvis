@@ -2246,9 +2246,12 @@ class Pesquisador:
 
     def rodar(self, numero, pergunta, contexto, diagnostico=None):
         comeco, entregue, erro = time.time(), False, None
+        # Resposta que usa as memórias ou a tela do usuário é pessoal: a voz não passa pela Fish Audio
+        lembradas = memorias_para(pergunta, contexto)
+        pessoal = bool(lembradas or diagnostico)
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
-                                          "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": memorias_para(pergunta, contexto),
+                                          "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": lembradas,
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -2257,7 +2260,7 @@ class Pesquisador:
                     mostrar_barra("pensando", recado["texto"])
                 elif recado["tipo"] == "comeco":
                     if locutor:
-                        locutor.preparar(recado["resumo"][:350])
+                        locutor.preparar(recado["resumo"][:350], pessoal=pessoal)
                 elif recado["tipo"] == "aviso":
                     print(recado["texto"])
                 elif recado["tipo"] == "erro":
@@ -2280,7 +2283,7 @@ class Pesquisador:
                             return
                         self.etapa = None
                     entregue = True
-                    item = {"quando": time.time(), "pergunta": pergunta, "segundos": round(time.time() - comeco),
+                    item = {"quando": time.time(), "pergunta": pergunta, "pessoal": pessoal, "segundos": round(time.time() - comeco),
                             **{campo: recado.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis",
                                                                       "pesquisou")}}
                     entendido = recado.get("entendido")
@@ -2306,7 +2309,7 @@ class Pesquisador:
         self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-4:]
         if locutor:
             if not locutor.ja_preparada(item["resumo"][:350]):
-                locutor.preparar(item["resumo"][:350])  # a voz já vai sendo gerada enquanto o microfone termina de escutar
+                locutor.preparar(item["resumo"][:350], pessoal=bool(item.get("pessoal")))  # a voz já vai sendo gerada enquanto o microfone termina de escutar
         self.prontas.put(item)
 
     def falar_prontas(self):
@@ -2338,7 +2341,7 @@ class Pesquisador:
         limite.daemon = True
         limite.start()
         try:
-            falar_neural(item["resumo"][:350], ao_comecar=mostrar)
+            falar_neural(item["resumo"][:350], pessoal=bool(item.get("pessoal")), ao_comecar=mostrar)
         finally:
             limite.cancel()
             mostrar()
