@@ -1,10 +1,10 @@
 """Serviço de voz do Jarvis: transforma texto em fala e toca enquanto ainda está sendo gerada.
 
-Provedores, na ordem: ElevenLabs (se configurada), voz neural gratuita da Microsoft e, sem internet, a voz do Windows.
+Provedores, na ordem: Fish Audio ou ElevenLabs (se escolhida), voz neural gratuita da Microsoft e, sem internet, a voz do Windows.
 Para acrescentar outro, crie uma classe com "nome" e "gerar" e coloque em PROVEDORES.
 
 A chave da ElevenLabs vem da variável de ambiente ELEVENLABS_API_KEY ou do Gerenciador de Credenciais do Windows.
-Ela nunca vai para arquivo, tela ou mensagem de erro. ELEVENLABS_VOICE_ID, se existir, vale mais que a voz escolhida.
+A da Fish Audio, de FISH_API_KEY ou do mesmo lugar. Elas nunca vão para arquivo, tela ou mensagem de erro. ELEVENLABS_VOICE_ID, se existir, vale mais que a voz escolhida.
 """
 import array
 import asyncio
@@ -28,15 +28,20 @@ ARQUIVO = os.path.join(PASTA, "voz.json")  # suas preferências, só neste compu
 PASTA_CACHE = os.path.join(tempfile.gettempdir(), "jarvis_vozes")
 CREDENCIAL = "Jarvis/ElevenLabs"
 API = "https://api.elevenlabs.io"
+CREDENCIAL_FISH = "Jarvis/FishAudio"
+API_FISH = "https://api.fish.audio"
+# O único modelo sem custo. Não deixe configurável: um nome errado é cobrado como o modelo pago.
+MODELO_FISH = "s3-pro-free"
 TAXA = 24000          # amostras por segundo; todos os provedores entregam PCM mono de 16 bits
 BLOCO = 1200          # amostras tocadas por vez (50 ms): é o tempo máximo para pausar ou parar
 ADIANTADO = 45        # segundos de áudio prontos à frente, no máximo
 GUARDAR = 60          # segundos da última fala guardados para "repetir"
 
 PADRAO = {
-    "provedor": "gratis",            # "gratis" ou "elevenlabs"
+    "provedor": "gratis",            # "gratis", "fish" ou "elevenlabs"
     "voz_gratis": "antonio-grave",
     "voz_eleven": "",
+    "voz_fish": "0138ed30065947039a2bb976fbc2b3ac",
     "modelo_eleven": "eleven_flash_v2_5",
     "velocidade": 0.92,
     "volume": 1.0,
@@ -55,6 +60,12 @@ VOZES_GRATIS = {  # código: (nome na tela, voz da Microsoft, mudança de tom)
     "antonio": ("Antônio natural", "pt-BR-AntonioNeural", "-4Hz"),
     "william": ("William, internacional", "en-AU-WilliamMultilingualNeural", "-8Hz"),
     "brian": ("Brian, internacional", "en-US-BrianMultilingualNeural", "-20Hz"),
+}
+VOZES_FISH = {  # só vozes marcadas como licenciadas no site, da mais grave para a menos grave
+    "0138ed30065947039a2bb976fbc2b3ac": "William Silva, grave e sereno",
+    "6330b9dbceac436a80f24b3f4440d75a": "Samuka, profundo",
+    "57392b49b51147af91982783119e238e": "Ricardo Riko, calmo e pausado",
+    "d0e8a87bcf674fa092d458f2af4f4900": "Fernando Will, expressivo",
 }
 AMOSTRA = "Boa noite. Estou à sua disposição. Há um pequeno detalhe que merece sua atenção."
 
@@ -286,12 +297,20 @@ class Gratis:
 
 
 def chave_eleven():
-    chave = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    return ler_chave("ELEVENLABS_API_KEY", CREDENCIAL)
+
+
+def chave_fish():
+    return ler_chave("FISH_API_KEY", CREDENCIAL_FISH)
+
+
+def ler_chave(variavel, credencial):
+    chave = os.environ.get(variavel, "").strip()
     if chave:
         return chave
     try:
         import win32cred
-        return win32cred.CredRead(CREDENCIAL, win32cred.CRED_TYPE_GENERIC)["CredentialBlob"].decode("utf-16-le").strip()
+        return win32cred.CredRead(credencial, win32cred.CRED_TYPE_GENERIC)["CredentialBlob"].decode("utf-16-le").strip()
     except Exception:
         return ""
 
@@ -319,6 +338,21 @@ def pedir_eleven(caminho, corpo=None, chave=None):
         raise FalhaVoz("sem resposta do serviço", 60)
 
 
+def emitir_pcm(resposta, emitir):
+    """Entrega o áudio conforme chega."""
+    sobra = b""
+    while True:
+        try:
+            dados = resposta.read1(8192)
+        except (OSError, http.client.HTTPException):
+            raise FalhaVoz("a conexão caiu no meio da fala", 30)
+        if not dados:
+            return
+        dados = sobra + dados
+        sobra = dados[len(dados) // 2 * 2:]  # cada amostra tem 2 bytes
+        emitir(dados[:len(dados) // 2 * 2])
+
+
 class ElevenLabs:
     nome = "ElevenLabs"
 
@@ -337,20 +371,50 @@ class ElevenLabs:
         if depois:
             corpo["next_text"] = depois[:300]
         with pedir_eleven(f"/v1/text-to-speech/{voz}/stream?output_format=pcm_{TAXA}", corpo) as resposta:
-            sobra = b""
-            while True:
-                try:
-                    dados = resposta.read1(8192)
-                except (OSError, http.client.HTTPException):
-                    raise FalhaVoz("a conexão caiu no meio da fala", 30)
-                if not dados:
-                    return
-                dados = sobra + dados
-                sobra = dados[len(dados) // 2 * 2:]  # cada amostra tem 2 bytes
-                emitir(dados[:len(dados) // 2 * 2])
+            emitir_pcm(resposta, emitir)
 
 
-PROVEDORES = {"elevenlabs": ElevenLabs, "gratis": Gratis}
+class FishAudio:
+    nome = "Fish Audio"
+
+    @staticmethod
+    def gerar(texto, config, tom, antes, depois, emitir, chave=None):
+        chave = chave or chave_fish()
+        if not chave:
+            raise FalhaVoz("falta conectar a chave em Ajustar voz", 86400)
+        # O modelo grátis não aceita mudar a velocidade. Colchetes seriam lidos como instrução de emoção.
+        corpo = {"text": re.sub(r"[\[\]<>]", " ", por_extenso(texto)), "reference_id": config["voz_fish"], "format": "pcm",
+                 "sample_rate": TAXA, "latency": "balanced"}
+        pedido = urllib.request.Request(API_FISH + "/v1/tts", data=json.dumps(corpo).encode(), headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + chave, "model": MODELO_FISH})
+        try:
+            resposta = urllib.request.urlopen(pedido, timeout=15)
+        except urllib.error.HTTPError as erro:
+            erro.close()
+            motivo, espera = {
+                400: ("a voz escolhida não está disponível", 86400),
+                401: ("a chave não foi aceita", 86400),
+                402: ("o serviço pediu créditos pagos; não precisa comprar", 6 * 3600),
+                403: ("a conta não tem acesso a esta voz", 86400),
+                404: ("a voz escolhida não está disponível", 86400),
+                429: ("o limite do modelo grátis foi atingido", 600),
+            }.get(erro.code, (f"o serviço respondeu com erro {erro.code}", 60))
+            raise FalhaVoz(motivo, espera)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise FalhaVoz("sem resposta do serviço", 60)
+        with resposta:
+            emitir_pcm(resposta, emitir)
+
+
+def testar_fish(chave):
+    """Gera uma palavra com o modelo grátis, para saber se a chave funciona sem custo."""
+    recebido = []
+    FishAudio.gerar("Olá.", PADRAO, "normal", "", "", recebido.append, chave)
+    if not any(recebido):
+        raise FalhaVoz("não veio áudio")
+
+
+PROVEDORES = {"fish": FishAudio, "elevenlabs": ElevenLabs, "gratis": Gratis}
 
 
 def vozes_eleven(chave=None):
@@ -388,7 +452,7 @@ class Locutor:
         self.parou_em = 0
         self.vez = 0             # cada fala tem um número; parar muda o número e o áudio velho é jogado fora
         self.pausada = False
-        self.ultima = None       # (texto, tom, áudio ou None)
+        self.ultima = None       # (texto, tom, áudio ou None, pessoal)
         self.suspensos = {}      # provedor com problema -> até quando não tentar
         self.medida = {}         # dados da última fala, para diagnóstico
         self.uma_por_vez = threading.Lock()
@@ -442,11 +506,13 @@ class Locutor:
     def repetir(self):
         if not self.ultima:
             return False
-        texto, tom, audio = self.ultima
-        return self.falar(texto, tom, sempre=True, pronto=audio)
+        texto, tom, audio, pessoal = self.ultima
+        return self.falar(texto, tom, sempre=True, pronto=audio, pessoal=pessoal)
 
-    def falar(self, texto, tom="normal", sempre=False, pronto=None, config=None):
-        """Fala e só volta quando terminar. Devolve False se nada pôde ser falado."""
+    def falar(self, texto, tom="normal", sempre=False, pronto=None, config=None, pessoal=False):
+        """Fala e só volta quando terminar. Devolve False se nada pôde ser falado.
+
+        Textos pessoais (e-mails, tarefas, lembretes) não vão para a Fish Audio, que pode treinar IA com o que recebe."""
         texto = limpar(texto)
         if not re.search(r"\w", texto) or not (self.ligada or sempre) or self.calado:
             return True
@@ -456,7 +522,10 @@ class Locutor:
                 return True  # interrompida enquanto esperava
             self.estado, self.pausada = "preparando", False
             try:
-                return self.tocar(texto, tom, minha, pronto, config or dict(self.config), guardar=config is None)
+                usada = config or dict(self.config)
+                if pessoal and usada["provedor"] == "fish":
+                    usada["provedor"] = "gratis"
+                return self.tocar(texto, tom, minha, pronto, usada, guardar=config is None, pessoal=pessoal)
             finally:
                 self.estado, self.nivel, self.pausada = None, 0.0, False
 
@@ -474,14 +543,15 @@ class Locutor:
 
     # Geração, em outra linha de execução
     def arquivo_guardado(self, texto, config, tom):
-        voz = config["voz_eleven"] + config["modelo_eleven"] if config["provedor"] == "elevenlabs" else config["voz_gratis"]
+        voz = {"elevenlabs": config["voz_eleven"] + config["modelo_eleven"],
+               "fish": config["voz_fish"]}.get(config["provedor"], config["voz_gratis"])
         chave = json.dumps([voz, VOZES_GRATIS.get(voz), tom, config["velocidade"], config["estabilidade"],
                             config["similaridade"], config["estilo"], texto])
         return os.path.join(PASTA_CACHE, hashlib.sha256(chave.encode()).hexdigest()[:20] + ".pcm")
 
     def gerar(self, texto, tom, minha, config, fila, fim):
         """Produz o áudio, trocando de provedor se um falhar. O que ninguém conseguiu fica em fim["faltou"]."""
-        ordem = ["elevenlabs", "gratis"] if config["provedor"] == "elevenlabs" else ["gratis"]
+        ordem = [config["provedor"], "gratis"] if config["provedor"] in ("fish", "elevenlabs") else ["gratis"]
         partes = dividir(texto)
         emitido = [0]
 
@@ -511,7 +581,7 @@ class Locutor:
                     except FalhaVoz as erro:
                         self.suspensos[nome] = time.time() + erro.espera
                         fim["falha"] = f"{PROVEDORES[nome].nome}: {erro}."
-                        reserva = "Usando a voz gratuita." if nome == "elevenlabs" else "Usando a voz do Windows."
+                        reserva = "Usando a voz gratuita." if nome != "gratis" else "Usando a voz do Windows."
                         self.avisar(f"({PROVEDORES[nome].nome}: {erro}. {reserva})")
                         if emitido[0] != antes:
                             break  # parte já tocada: segue adiante para não repetir
@@ -531,7 +601,7 @@ class Locutor:
         self.audio = self.audio or pyaudio.PyAudio()
         return self.audio.open(rate=TAXA, channels=1, format=pyaudio.paInt16, output=True, frames_per_buffer=BLOCO)
 
-    def tocar(self, texto, tom, minha, pronto, config, guardar):
+    def tocar(self, texto, tom, minha, pronto, config, guardar, pessoal=False):
         comeco, fila = time.time(), queue.Queue()
         fim = {"provedores": set(), "faltou": "", "falha": ""}
         guardado = self.arquivo_guardado(texto, config, tom) if texto in self.frases_fixas else None
@@ -591,7 +661,7 @@ class Locutor:
             return self.falar_windows(fim["faltou"], minha, config)
         audio = b"".join(tocado) if completo and tamanho <= GUARDAR * TAXA * 2 and not fim["falha"] else None
         if guardar:
-            self.ultima = (texto, tom, audio)
+            self.ultima = (texto, tom, audio, pessoal)
         if guardado and not pronto and audio and fim["provedores"] == {config["provedor"]}:
             self.guardar_arquivo(guardado, audio)
         return True

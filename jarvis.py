@@ -84,23 +84,23 @@ def variar(texto):
     return random.choice(VARIACOES.get(texto, (texto,)))
 
 
-def falar_neural(texto, tom="normal"):
+def falar_neural(texto, tom="normal", pessoal=False):
     """Fala e espera terminar. Devolve False se não houver como falar; o texto já está na tela."""
-    return bool(locutor) and locutor.falar(texto, tom)
+    return bool(locutor) and locutor.falar(texto, tom, pessoal=pessoal)
 
 
 def mostrar_barra(estado, dados=None):
     """Mostra algo na barra do topo da tela. A janela troca esta função ao abrir."""
 
 
-def falar(texto, na_barra=True, escrever=True, tom="normal"):
+def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False):
     """Mostra o texto na hora e fala ao mesmo tempo."""
     texto = variar(texto)
     if escrever:
         print(f"JARVIS: {texto}")
     if na_barra:
         mostrar_barra("fala", texto)
-    falar_neural(texto, tom)
+    falar_neural(texto, tom, pessoal)
 
 
 def ouvir(reconhecedor, microfone, espera=5):
@@ -160,7 +160,7 @@ def ler_emails():
                 mensagem = email.message_from_bytes(partes[0][1])
                 nome, origem = parseaddr(mensagem.get("From", ""))
                 assunto = decodificar(mensagem.get("Subject")) or "sem assunto"
-                falar(f"De {decodificar(nome) or origem}: {assunto}")
+                falar(f"De {decodificar(nome) or origem}: {assunto}", pessoal=True)
     except Exception as erro:
         print(f"Erro no e-mail: {erro}")
         falar("Não consegui acessar o e-mail.")
@@ -443,7 +443,7 @@ def concluir_tarefa(pedido):
     feita = tarefas.pop(achadas[0])
     salvar_tarefas(tarefas)
     mostrar_barra("tarefas", tarefas)
-    falar(f"Concluída: {feita}.", na_barra=False)
+    falar(f"Concluída: {feita}.", na_barra=False, pessoal=True)
 
 
 def falar_tarefas():
@@ -454,7 +454,7 @@ def falar_tarefas():
         return
     resto = f" E mais {len(tarefas) - 5}." if len(tarefas) > 5 else ""
     quantas = "uma tarefa" if len(tarefas) == 1 else f"{len(tarefas)} tarefas"
-    falar(f"Você tem {quantas}: " + "; ".join(tarefas[:5]) + "." + resto, na_barra=False)
+    falar(f"Você tem {quantas}: " + "; ".join(tarefas[:5]) + "." + resto, na_barra=False, pessoal=True)
 
 
 ARQUIVO_LEMBRETES = os.path.join(PASTA, "lembretes.json")
@@ -553,9 +553,9 @@ def criar_lembrete(achado):
                                            "tipo": tipo_lembrete(achado["timer"] or achado["alarme"] or "")}])
     falta = (quando - agora).total_seconds()
     if falta < 60:
-        falar(f"Certo. Aviso em {round(falta)} segundos: {texto}.")
+        falar(f"Certo. Aviso em {round(falta)} segundos: {texto}.", pessoal=True)
     else:
-        falar(f"Certo. Aviso {dizer_quando(quando, agora)}: {texto}.")
+        falar(f"Certo. Aviso {dizer_quando(quando, agora)}: {texto}.", pessoal=True)
 
 
 def falar_lembretes():
@@ -566,7 +566,7 @@ def falar_lembretes():
     agora = datetime.datetime.now()
     falar("Seus lembretes: " + "; ".join(
         f"{dizer_quando(datetime.datetime.fromtimestamp(item['quando']), agora)}, {item['texto']}"
-        for item in lembretes[:3]) + ".")
+        for item in lembretes[:3]) + ".", pessoal=True)
 
 
 def cancelar_lembretes(todos, palavra):
@@ -578,7 +578,7 @@ def cancelar_lembretes(todos, palavra):
         return
     sai = achados if todos else achados[-1:]
     salvar_lembretes([item for item in lembretes if item not in sai])
-    falar(f"Cancelado: {', '.join(item['texto'] for item in sai[:3])}.")
+    falar(f"Cancelado: {', '.join(item['texto'] for item in sai[:3])}.", pessoal=True)
 
 
 def avisar_lembretes():
@@ -596,7 +596,7 @@ def avisar_lembretes():
             pass  # sem saída de som, o aviso ainda aparece na barra
         atraso = time.time() - item["quando"] > 120
         hora = f"{datetime.datetime.fromtimestamp(item['quando']):%H:%M}"
-        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False, tom="alerta")
+        falar(f"Lembrete das {hora}: {item['texto']}" if atraso else f"Senhor, {item['texto']}", na_barra=False, tom="alerta", pessoal=True)
     mostrar_barra("fim")
 
 
@@ -2031,25 +2031,35 @@ class Janela:
                        activebackground=FUNDO, activeforeground=TEXTO, font=("Segoe UI", 10), anchor="w", bd=0,
                        highlightthickness=0).pack(fill="x", pady=(4, 8))
 
-        escrever("ElevenLabs (opcional)", AZUL, 10, "bold")
-        escrever("No plano grátis, só funcionam pela API as vozes criadas por você, com cerca de 20 minutos de fala por mês. Sem "
-                 "créditos, o Jarvis usa a voz gratuita.")
-        linha = tk.Frame(topo, bg=FUNDO)
-        linha.pack(fill="x")
-        chave = tk.Entry(linha, show="•", bg=PAINEL, fg=TEXTO, insertbackground=AZUL, relief="flat", font=("Segoe UI", 11))
-        chave.pack(side="left", ipady=5, fill="x", expand=True)
-        Botao(linha, "Conectar", lambda: conectar(chave.get().strip()), altura=32).pack(side="right", padx=(8, 0))
-        Botao(linha, "Criar chave", lambda: webbrowser.open("https://elevenlabs.io/app/settings/api-keys"),
-              altura=32).pack(side="right", padx=(8, 0))
-        situacao = escrever("", AZUL, espaco=(10, 6))
+        def servico(titulo, explicacao, endereco, ao_conectar):
+            escrever(titulo, AZUL, 10, "bold")
+            escrever(explicacao)
+            linha = tk.Frame(topo, bg=FUNDO)
+            linha.pack(fill="x", pady=(0, 10))
+            chave = tk.Entry(linha, show="•", bg=PAINEL, fg=TEXTO, insertbackground=AZUL, relief="flat", font=("Segoe UI", 11))
+            chave.pack(side="left", ipady=5, fill="x", expand=True)
+
+            def conectar():
+                nova = chave.get().strip()
+                chave.delete(0, "end")
+                ao_conectar(nova)
+            Botao(linha, "Conectar", conectar, altura=32).pack(side="right", padx=(8, 0))
+            Botao(linha, "Criar chave", lambda: webbrowser.open(endereco), altura=32).pack(side="right", padx=(8, 0))
+        servico("Fish Audio (grátis, com limite de uso)", "Não coloque cartão. A velocidade não muda nestas vozes. E-mails, "
+                "tarefas e lembretes continuam na voz gratuita.", "https://fish.audio/app/api-keys/",
+                lambda nova: conectar_fish(nova))
+        servico("ElevenLabs (opcional)", "No plano grátis, só funcionam as vozes criadas por você, com cerca de 20 minutos de "
+                "fala por mês.", "https://elevenlabs.io/app/settings/api-keys", lambda nova: conectar(nova))
+        situacao = escrever("", AZUL, espaco=(0, 6))
 
         def preencher(da_conta=()):
             """A voz em uso começa marcada."""
             vozes[:] = [("gratis", codigo, f"{item[0]}  (gratuita)") for codigo, item in servico_de_voz.VOZES_GRATIS.items()]
+            vozes.extend(("fish", codigo, f"{nome}  (Fish Audio)") for codigo, nome in servico_de_voz.VOZES_FISH.items())
             vozes.extend(("elevenlabs", codigo, f"{nome}  (ElevenLabs: {detalhes})") for codigo, nome, detalhes in da_conta)
-            atual = config["provedor"], config["voz_eleven" if config["provedor"] == "elevenlabs" else "voz_gratis"]
+            atual = config["provedor"], config[campo_da_voz[config["provedor"]]]
             if atual not in [item[:2] for item in vozes]:
-                vozes.append((*atual, "Voz atual da ElevenLabs"))
+                vozes.append((*atual, "Voz atual"))
             lista.delete(0, "end")
             for item in vozes:
                 lista.insert("end", "  " + item[2])
@@ -2057,14 +2067,36 @@ class Janela:
             lista.selection_set(indice)
             lista.see(indice)
 
+        campo_da_voz = {"gratis": "voz_gratis", "fish": "voz_fish", "elevenlabs": "voz_eleven"}
+
         def escolhas():
             provedor, codigo, _ = vozes[(lista.curselection() or (0,))[0]]
-            return {"provedor": provedor, "voz_eleven" if provedor == "elevenlabs" else "voz_gratis": codigo,
+            return {"provedor": provedor, campo_da_voz[provedor]: codigo,
                     "velocidade": velocidade.get() / 100, "volume": volume.get() / 100}
 
         def em_segundo_plano(aviso, tarefa):
             situacao.config(text=aviso, fg=AZUL)
             threading.Thread(target=lambda: resultado.put(tarefa()), daemon=True).start()
+
+        def guardar(credencial, nova):
+            win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": credencial, "UserName": "Jarvis",
+                                 "CredentialBlob": nova, "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE})
+
+        def conectar_fish(nova):
+            def testar():
+                try:
+                    servico_de_voz.testar_fish(nova or servico_de_voz.chave_fish())
+                except servico_de_voz.FalhaVoz as erro:
+                    return f"Fish Audio: {erro}.", True, None
+                except Exception as erro:
+                    return f"Fish Audio: resposta inesperada ({type(erro).__name__}).", True, None
+                if nova:
+                    guardar(servico_de_voz.CREDENCIAL_FISH, nova)
+                return "Conectado. Clique em Ouvir amostra e depois em Salvar.", False, "fish"
+            if not nova and not servico_de_voz.chave_fish():
+                situacao.config(text="Cole a chave primeiro.", fg="#ffb4a8")
+                return
+            em_segundo_plano("Conectando...", testar)
 
         def buscar(nova):
             try:
@@ -2075,9 +2107,7 @@ class Janela:
             except Exception as erro:
                 return f"ElevenLabs: resposta inesperada ({type(erro).__name__}).", True, None
             if nova:  # só guarda depois de o serviço aceitar
-                win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": servico_de_voz.CREDENCIAL,
-                                     "UserName": "Jarvis", "CredentialBlob": nova,
-                                     "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE})
+                guardar(servico_de_voz.CREDENCIAL, nova)
             creditos = "" if restam is None else f" Restam {restam} créditos neste mês."
             return f"Conectado: {len(achadas)} vozes na sua conta.{creditos}", False, achadas
 
@@ -2085,7 +2115,6 @@ class Janela:
             if not nova and not servico_de_voz.chave_eleven():
                 situacao.config(text="Cole a chave primeiro.", fg="#ffb4a8")
                 return
-            chave.delete(0, "end")
             em_segundo_plano("Conectando...", lambda: buscar(nova))
 
         def ouvir_amostra():
@@ -2108,7 +2137,13 @@ class Janela:
             while not resultado.empty():
                 texto, ruim, achadas = resultado.get()
                 situacao.config(text=texto, fg="#ffb4a8" if ruim else "#3ddc97")
-                if achadas is not None:
+                if achadas == "fish":
+                    if vozes[(lista.curselection() or (0,))[0]][0] != "fish":  # já deixa marcada a mais grave
+                        indice = [item[0] for item in vozes].index("fish")
+                        lista.selection_clear(0, "end")
+                        lista.selection_set(indice)
+                        lista.see(indice)
+                elif achadas is not None:
                     preencher(achadas)
             topo.after(150, esperar)
 
