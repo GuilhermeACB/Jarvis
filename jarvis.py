@@ -84,9 +84,9 @@ def variar(texto):
     return random.choice(VARIACOES.get(texto, (texto,)))
 
 
-def falar_neural(texto, tom="normal", pessoal=False):
+def falar_neural(texto, tom="normal", pessoal=False, ao_comecar=None):
     """Fala e espera terminar. Devolve False se não houver como falar; o texto já está na tela."""
-    return bool(locutor) and locutor.falar(texto, tom, pessoal=pessoal)
+    return bool(locutor) and locutor.falar(texto, tom, pessoal=pessoal, ao_comecar=ao_comecar)
 
 
 def mostrar_barra(estado, dados=None):
@@ -715,6 +715,7 @@ class Pesquisador:
         self.numero = 0         # cada pesquisa tem um número; resposta de número antigo é ignorada
         self.etapa = None       # o que está fazendo agora, ou None se parado
         self.trabalho = None
+        self.mb = 0             # memória usada pela última pesquisa, para diagnóstico
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
         self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
 
@@ -808,7 +809,7 @@ class Pesquisador:
                 time.sleep(0.2)
 
     def rodar(self, numero, pergunta, contexto):
-        comeco, resposta, erro, mb = time.time(), None, None, 0
+        comeco, entregue, erro = time.time(), False, None
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto}, numero):
                 if numero != self.numero:
@@ -818,32 +819,39 @@ class Pesquisador:
                     mostrar_barra("pensando", recado["texto"])
                 elif recado["tipo"] == "aviso":
                     print(recado["texto"])
-                elif recado["tipo"] == "resposta":
-                    resposta = recado
                 elif recado["tipo"] == "erro":
                     erro = recado["texto"]
                 elif recado["tipo"] == "medida":
-                    mb = recado["mb"]
+                    self.mb = recado["mb"]
+                elif recado["tipo"] == "resposta":
+                    # Entrega já: fechar o navegador e limpar os arquivos pode levar uns segundos
+                    with self.trava:
+                        if numero != self.numero:
+                            return
+                        self.etapa = None
+                    entregue = True
+                    item = {"quando": time.time(), "pergunta": pergunta, "segundos": round(time.time() - comeco),
+                            **{campo: recado.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis",
+                                                                      "pesquisou")}}
+                    self.entregar(item)
+                    with TRAVA:
+                        try:
+                            salvar_historico(ler_historico() + [item])
+                        except OSError:
+                            print("(Não consegui guardar esta pesquisa no histórico.)")
         except (OSError, pywintypes.error) as falha:
             erro = f"Não consegui iniciar a pesquisa ({type(falha).__name__})."
         with self.trava:
             if numero != self.numero:
                 return
             self.etapa = self.trabalho = None
-        if not resposta:
+        if not entregue:
             self.prontas.put({"erro": erro or "A pesquisa foi encerrada sem resposta. Tente de novo."})
-            return
-        item = {"quando": time.time(), "pergunta": pergunta, "segundos": round(time.time() - comeco), "mb": mb,
-                **{campo: resposta.get(campo) for campo in ("texto", "resumo", "fontes", "indisponiveis", "pesquisou")}}
-        with TRAVA:
-            try:
-                salvar_historico(ler_historico() + [item])
-            except OSError:
-                print("(Não consegui guardar esta pesquisa no histórico.)")
-        self.entregar(item)
 
     def entregar(self, item):
         self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-4:]
+        if locutor:
+            locutor.preparar(item["resumo"][:350])  # a voz já vai sendo gerada enquanto o microfone termina de escutar
         self.prontas.put(item)
 
     def falar_prontas(self):
@@ -853,10 +861,30 @@ class Pesquisador:
             if "erro" in item:
                 falar(item["erro"], tom="alerta")
             else:
+                self.mostrar_falando(item)
+            mostrar_barra("fim")
+
+    ESPERAR_VOZ = 2.5  # segundos; passou disso, o texto aparece mesmo sem som
+
+    def mostrar_falando(self, item):
+        """Mostra a resposta no instante em que a voz começa."""
+        uma_vez = threading.Lock()
+
+        def mostrar():
+            if uma_vez.acquire(blocking=False):
                 self.janela.fila_tela.put({"pesquisa": item})
                 mostrar_barra("pesquisa", item)
-                falar(item["resumo"][:350], na_barra=False, escrever=False)
-            mostrar_barra("fim")
+        if not (locutor and locutor.ligada):
+            mostrar()
+            return
+        limite = threading.Timer(self.ESPERAR_VOZ, mostrar)
+        limite.daemon = True
+        limite.start()
+        try:
+            falar_neural(item["resumo"][:350], ao_comecar=mostrar)
+        finally:
+            limite.cancel()
+            mostrar()
 
 
 def comando_de_voz(comando):
@@ -2430,7 +2458,7 @@ def trabalhar(janela):
                     time.sleep(0.2)
                     continue
                 status(pesquisador.etapa or "Ouvindo... diga \"Jarvis\"")
-                frase = ouvir(reconhecedor, microfone, espera=1)
+                frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1)
                 if not janela.ouvindo:
                     continue
                 chamado = re.search(r"\b(?:jarvis|j[aá]rvis|jarbas)\b[,]?\s*(.*)", frase)

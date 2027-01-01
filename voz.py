@@ -30,8 +30,9 @@ CREDENCIAL = "Jarvis/ElevenLabs"
 API = "https://api.elevenlabs.io"
 CREDENCIAL_FISH = "Jarvis/FishAudio"
 API_FISH = "https://api.fish.audio"
-# O único modelo sem custo. Não deixe configurável: um nome errado é cobrado como o modelo pago.
-MODELO_FISH = "s3-pro-free"
+# Modelo sem custo. Não deixe configurável: um nome errado é cobrado como o modelo pago.
+# O sucessor, "s3-pro-free", também é grátis, mas em 01/01/2027 não respondia nem em 50 segundos; este responde em 1.
+MODELO_FISH = "s2.1-pro-free"
 TAXA = 24000          # amostras por segundo; todos os provedores entregam PCM mono de 16 bits
 BLOCO = 1200          # amostras tocadas por vez (50 ms): é o tempo máximo para pausar ou parar
 ADIANTADO = 45        # segundos de áudio prontos à frente, no máximo
@@ -386,7 +387,7 @@ class FishAudio:
     nome = "Fish Audio"
 
     @staticmethod
-    def gerar(texto, config, tom, antes, depois, emitir, chave=None, paciencia=12):
+    def gerar(texto, config, tom, antes, depois, emitir, chave=None, paciencia=6):
         chave = chave or chave_fish()
         if not chave:
             raise FalhaVoz("falta conectar a chave em Ajustes, Voz do Jarvis", 86400)
@@ -480,6 +481,7 @@ class Locutor:
         self.pausada = False
         self.ultima = None       # (texto, tom, áudio ou None, pessoal)
         self.suspensos = {}      # provedor com problema -> até quando não tentar
+        self.adiantada = None    # fala que já está sendo gerada, antes da hora de tocar
         self.medida = {}         # dados da última fala, para diagnóstico
         self.uma_por_vez = threading.Lock()
         self.audio = self.sapi = None
@@ -535,7 +537,22 @@ class Locutor:
         texto, tom, audio, pessoal = self.ultima
         return self.falar(texto, tom, sempre=True, pronto=audio, pessoal=pessoal)
 
-    def falar(self, texto, tom="normal", sempre=False, pronto=None, config=None, pessoal=False):
+    @staticmethod
+    def igual(texto, tom, config, vez):
+        """O que precisa bater para um áudio adiantado servir. O volume é aplicado só ao tocar."""
+        return texto, tom, vez, {**config, "volume": 0}
+
+    def preparar(self, texto, tom="normal"):
+        """Começa a gerar já, para o som sair assim que for a hora de falar."""
+        texto = limpar(texto)
+        if not self.ligada or not re.search(r"\w", texto):
+            return
+        config, minha, fila = dict(self.config), self.vez, queue.Queue()
+        fim = {"provedores": set(), "faltou": "", "falha": ""}
+        self.adiantada = self.igual(texto, tom, config, minha), fila, fim
+        threading.Thread(target=self.gerar, args=(texto, tom, minha, config, fila, fim), daemon=True).start()
+
+    def falar(self, texto, tom="normal", sempre=False, pronto=None, config=None, pessoal=False, ao_comecar=None):
         """Fala e só volta quando terminar. Devolve False se nada pôde ser falado.
 
         Textos pessoais (e-mails, tarefas, lembretes) não vão para a Fish Audio, que pode treinar IA com o que recebe."""
@@ -551,7 +568,8 @@ class Locutor:
                 usada = config or dict(self.config)
                 if pessoal and usada["provedor"] == "fish":
                     usada["provedor"] = "gratis"
-                return self.tocar(texto, tom, minha, pronto, usada, guardar=config is None, pessoal=pessoal)
+                return self.tocar(texto, tom, minha, pronto, usada, guardar=config is None, pessoal=pessoal,
+                                  ao_comecar=ao_comecar)
             finally:
                 self.estado, self.nivel, self.pausada = None, 0.0, False
 
@@ -627,7 +645,7 @@ class Locutor:
         self.audio = self.audio or pyaudio.PyAudio()
         return self.audio.open(rate=TAXA, channels=1, format=pyaudio.paInt16, output=True, frames_per_buffer=BLOCO)
 
-    def tocar(self, texto, tom, minha, pronto, config, guardar, pessoal=False):
+    def tocar(self, texto, tom, minha, pronto, config, guardar, pessoal=False, ao_comecar=None):
         comeco, fila = time.time(), queue.Queue()
         fim = {"provedores": set(), "faltou": "", "falha": ""}
         guardado = self.arquivo_guardado(texto, config, tom) if texto in self.frases_fixas else None
@@ -637,7 +655,10 @@ class Locutor:
                     pronto = arquivo.read()
             except OSError:
                 pass
-        if pronto:
+        adiantada, self.adiantada = self.adiantada, None
+        if adiantada and not pronto and adiantada[0] == self.igual(texto, tom, config, minha):
+            _, fila, fim = adiantada
+        elif pronto:
             for i in range(0, len(pronto), BLOCO * 2):
                 fila.put(pronto[i:i + BLOCO * 2])
             fila.put(None)
@@ -661,6 +682,8 @@ class Locutor:
                 if saida is None:
                     saida = self.abrir_saida()
                     primeiro = time.time() - comeco
+                    if ao_comecar:
+                        ao_comecar()
                 self.estado = "falando"
                 if tamanho < GUARDAR * TAXA * 2:
                     tocado.append(bloco)
