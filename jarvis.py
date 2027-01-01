@@ -1102,7 +1102,7 @@ def dispositivo_spotify():
     return None
 
 
-def tocar_spotify(nome):
+def tocar_spotify(nome, abertura="Tocando "):
     termo = urllib.parse.quote(nome)
     if not os.path.exists(ARQUIVO_ID):
         falar("Falta configurar o Spotify. Vou abrir a busca.")
@@ -1117,7 +1117,7 @@ def tocar_spotify(nome):
         if not aparelho:
             falar("Abra o Spotify neste computador e peça de novo.")
             return
-        falar(f"Tocando {faixas[0]['name']}, de {faixas[0]['artists'][0]['name']}")
+        falar(f"{abertura}{faixas[0]['name']}, de {faixas[0]['artists'][0]['name']}")
         api_spotify("PUT", "/me/player/play?device_id=" + urllib.parse.quote(aparelho),
                     {"uris": [faixas[0]["uri"]]})
     except Exception as erro:
@@ -1275,6 +1275,49 @@ RETOMAR = re.compile(EDUCADO + r"(?:"
     r"(?:to(?:ca|car|que)|coloc\w+|coloque|bot\w+|põe)(?: " + A_MUSICA + r")?(?: (?:pra|para|a) tocar)?(?= (?:de novo|novamente|outra vez|de volta|(?:o |a )?que (?:eu |você |já |se )*(?:estava|tava|paus|par)))|"
     r"(?:to(?:ca|car|que)|coloc\w+|coloque|bot\w+|põe) a mesma(?: música)?"
     r")\b" + ONDE_PAROU + RESTO)
+
+
+# ---------- O gosto musical do Jarvis ----------
+GOSTO = {
+    "rock": ("Céu Azul | Charlie Brown Jr", "Tempo Perdido | Legião Urbana", "Maluco Beleza | Raul Seixas", "Mulher de Fases | Raimundos",
+             "Back in Black | AC/DC", "Don't Stop Me Now | Queen", "Sweet Child O' Mine | Guns N' Roses", "Do I Wanna Know | Arctic Monkeys"),
+    "rap": ("Vida Loka, Pt. 1 | Racionais MC's", "Negro Drama | Racionais MC's", "Lose Yourself | Eminem", "Still D.R.E. | Dr. Dre", "AmarElo | Emicida"),
+    "samba": ("Deixa a Vida Me Levar | Zeca Pagodinho", "Trem das Onze | Demônios da Garoa", "Conselho | Almir Guineto", "O Show Tem Que Continuar | Fundo de Quintal"),
+    "mpb": ("Gostava Tanto de Você | Tim Maia", "Não Quero Dinheiro | Tim Maia", "Mas Que Nada | Jorge Ben Jor", "País Tropical | Jorge Ben Jor", "Sina | Djavan"),
+    "sertanejo": ("Evidências | Chitãozinho & Xororó", "Boate Azul | Bruno & Marrone", "Pense em Mim | Leandro & Leonardo"),
+    "funk": ("Rap da Felicidade | Cidinho & Doca", "Rap das Armas | Cidinho & Doca", "Glamurosa | MC Marcinho"),
+    "eletrônica": ("One More Time | Daft Punk", "Hear Me Now | Alok", "Levels | Avicii")}
+GENERO = {"rock": r"rock", "rap": r"rap|hip ?hop|trap", "samba": r"samba|pagode", "mpb": r"mpb|brasileira|nacional", "sertanejo": r"sertanej[oa]|modão",
+          "funk": r"funk", "eletrônica": r"eletr[oô]nic[oa]"}
+ABERTURAS = ("Essa é das minhas: ", "Escuta essa aqui, parceiro: ", "Essa eu não enjoo nunca: ", "Confia no pai: ", "Essa é foda: ")
+_GOSTA = r"(?:(?:você|vc|tu) (?:mais )?(?:gost\w+|curt\w+|escolh\w+|quiser|quer|prefer\w+|ach\w+ (?:boa|maneira|foda|legal|melhor))|(?:seu|teu) gosto|(?:sua|tua) (?:preferida|favorita|escolha|cabeça))"
+MUSICA_DO_GOSTO = re.compile(r"(?=.*\b(?:músicas?|musicas?|som|faixa|playlist|uma?|algo|alguma coisa|qualquer|aquela|a|o)\b)(?:.*\b(?:toc\w+|toqu\w+|coloc\w+|coloqu\w+|bot[ae]\w*|põe|manda|solta|quero (?:ouvir|escutar))\b.*\b" + _GOSTA + r"\b.*"
+                             r"|.*\b(?:escolh[ae]\w*|decid[ae]\w*) (?:você |tu )?(?:uma|a|alguma|qualquer) (?:música|musica|som)\b.*"
+                             r"|.*\b(?:toc\w+|toqu\w+|coloc\w+|coloqu\w+|bot[ae]\w*|põe) (?:aí )?(?:qualquer (?:uma?|música|musica|som|coisa)|uma? (?:música|musica|som) (?:qualquer|aleatóri[oa]))\b.*)")
+# Resposta curta ao "qual música?"
+VOCE_ESCOLHE = re.compile(r"(?:(?:ah|sei lá|pode|pode ser|então|uma|a|qualquer|tanto faz|do|de|que) ?[, ]*)*(?:qualquer (?:uma|música|coisa)|tanto faz|sei lá|(?:você|tu) (?:escolhe|que sabe|decide)|escolhe (?:você|tu|aí|uma)|me surpreend[ae]|surpreend[ae] aí|" + _GOSTA + r")(?: aí)?")
+
+
+def musica_do_gosto(comando, respondendo=False):
+    """"Coloca uma música do seu gosto": quem escolhe é o Jarvis, sem repetir as últimas. Devolve False se não for isso."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if re.search(ANOTAR, comando) or re.match(r"(?:qual|quais|que|o que|quem|por ?que|não)\b", comando):
+        return False
+    if not (MUSICA_DO_GOSTO.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
+        return False
+    genero = next((nome for nome, jeitos in GENERO.items() if re.search(rf"\b(?:{jeitos})\b", comando)), None)
+    todas = [nome for chave, nomes in GOSTO.items() if genero in (None, chave) for nome in nomes]
+    tocadas = [nome for nome in ler_ajustes().get("do_gosto", []) if isinstance(nome, str)]
+    recentes = [nome for nome in tocadas if nome in todas][-min(15, len(todas) - 1):]
+    escolhida = random.choice([nome for nome in todas if nome not in recentes])
+    musica, artista = escolhida.split(" | ")
+    salvar_ajuste("do_gosto", (tocadas + [escolhida])[-15:])
+    if "youtube" in comando:
+        falar(f"Essa é das minhas: {musica}, de {artista}")
+        tocar_musica(f"{musica} {artista}")
+    else:
+        tocar_spotify(f"track:{musica} artist:{artista}", random.choice(ABERTURAS) if jeito_de_amigo() else "Minha sugestão: ")
+    return True
 
 
 def comando_de_musica(comando):
@@ -1994,7 +2037,7 @@ def mudar_volume(comando):
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
-         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
+         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
          "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
@@ -3781,10 +3824,10 @@ def executar(comando):
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
     # Ele perguntou "qual música?", mas veio outra ordem: vale a ordem
-    if respondendo and (comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
+    if respondendo and (musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
