@@ -2274,6 +2274,8 @@ def comando_de_intervalo(comando):
         return True
     tempo = A_CADA.search(comando)
     texto = " ".join((comando[:tempo.start()] + " " + comando[tempo.end():]).split()).strip(" ,") if tempo else ""
+    if comeco := re.search(r"\bme (?:lembr|avis)", texto):
+        texto = texto[comeco.start():]  # "tô com sede, me avisa de..."
     pedido = PEDIDO_DE_AVISO.match(texto)
     if not pedido:
         return False
