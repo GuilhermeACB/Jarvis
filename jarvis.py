@@ -5493,6 +5493,66 @@ def trazer_para_frente(janela):
         win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
+# ---------- WhatsApp que já está aberto ----------
+TITULO_WHATSAPP = r"^(?:\(\d+\+?\) )?WhatsApp(?: Web| Business)?$"
+# Só olha o nome das abas. Na primeira consulta o navegador ainda não mostra as abas, por isso a repetição
+ESCOLHER_ABA = r"""
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$A = [Windows.Automation.AutomationElement]
+$so_abas = New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
+foreach ($vez in 1..5) {
+  foreach ($janela in @(JANELAS)) {
+    try {
+      foreach ($aba in $A::FromHandle([IntPtr]$janela).FindAll('Descendants', $so_abas)) {
+        if ($aba.Current.Name -match 'TITULO') {
+          $aba.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+          "$janela"; exit
+        }
+      }
+    } catch {}
+  }
+  Start-Sleep -Milliseconds 300
+}
+"""
+
+
+def janelas_do_navegador():
+    achadas = []
+
+    def ver(janela, _):
+        if win32gui.IsWindowVisible(janela) and win32gui.GetWindowText(janela) and win32gui.GetClassName(janela).startswith(("Chrome_WidgetWin", "MozillaWindow")):
+            programa = os.path.splitext(os.path.basename(caminho_do_processo(janela)[0]))[0].lower()
+            if programa in NAVEGADORES:
+                achadas.append(janela)
+        return True
+    win32gui.EnumWindows(ver, None)
+    return achadas
+
+
+def escolher_aba(janelas, titulo):
+    """Passa para a aba com esse título. Devolve a janela dela, ou None."""
+    if not janelas:
+        return None
+    roteiro = ESCOLHER_ABA.replace("JANELAS", ",".join(map(str, janelas))).replace("TITULO", titulo)
+    try:
+        saida = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", roteiro], capture_output=True, text=True,
+                               timeout=12, creationflags=0x08000000).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as erro:
+        print(f"Erro ao procurar a aba: {erro}")
+        return None
+    return int(saida) if saida.isdigit() else None
+
+
+def mostrar_whatsapp():
+    """Traz para a tela o WhatsApp que já está aberto no navegador; se não houver, abre um."""
+    janela = escolher_aba(janelas_do_navegador(), TITULO_WHATSAPP)
+    if janela:
+        trazer_para_frente(janela)
+    else:
+        webbrowser.open("https://web.whatsapp.com")
+    return bool(janela)
+
+
 # ---------- Sites ----------
 PAGINAS = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
          "twitter": "https://x.com", "x": "https://x.com", "gmail": "https://mail.google.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com", "chat gbt": "https://chatgpt.com", "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
@@ -5591,6 +5651,9 @@ def esperar_programa(antes, limite=6):
     return False
 
 
+_ZAP = r"(?:whats? ?app?s?|whats|uats|zap(?: ?zap)?|[uw]h?[aá]t[sie]* ?z?[aá]pp?[ei]?|uat ?s?[aá]pp?)"
+MOSTRAR_ZAP = re.compile(_POLIDO + r"(?:(?:abr|mostr|coloc|bot|põe|tra[zg]|pux|troc|mud|volt|entr|cham|aparec|vai|ir|ver|quero ver)\w* )?(?:(?:para|pra|pro|n?[oa]|a[oí]|aqui|meu|aba|d[oe]|tela|com) )*" + _ZAP
+                         + r"(?: (?:web|aberto|que (?:já )?(?:está|tá) aberto|a[ií]|aqui|agora|por favor|(?:no|do) navegador|no opera|(?:pra|para) (?:mim|frente|tela|minha tela)|(?:aqui )?na (?:minha )?(?:tela|frente)))*(?: e (?P<resto>(?:o|a|meu|minha) .+))?")
 NA_PLAYLIST = re.compile(_POLIDO + r"(?:adicion|coloc|bot|põe|salv|guard)\w* (?:essa|esta|a|essa aí) ?(?:música )?(?:n[ao]|em|pra|para) (?:a |minha |uma )*playlist\b.*")
 
 
@@ -5601,7 +5664,12 @@ def comando_do_dia_a_dia(comando):
         if padrao.fullmatch(comando):
             executar_um(certo)
             return True
-    if NA_PLAYLIST.fullmatch(comando):
+    if zap := MOSTRAR_ZAP.fullmatch(comando):
+        falar("Abrindo o WhatsApp")
+        mostrar_whatsapp()
+        if zap["resto"]:
+            comando_de_abrir("abre " + zap["resto"])
+    elif NA_PLAYLIST.fullmatch(comando):
         falar("Colocar em playlist eu ainda não faço. Posso salvar nas suas curtidas: diga, curte essa música.")
     elif re.fullmatch(_POLIDO + r"quanto tempo (?:ainda )?falta", comando):
         executar_um("quanto falta pro " + ("timer" if any(item.get("tipo") == "timer" for item in ler_lembretes()) else "alarme"))
@@ -5655,7 +5723,7 @@ def comando_do_dia_a_dia(comando):
             falar("O bloco de notas demorou para abrir. Peça de novo só para digitar.")
     elif MENSAGEM.fullmatch(comando) and re.search(r"\b(?:whats ?app|zap)\b", comando):
         falar("Abri o WhatsApp, mas mandar mensagem sozinho eu não faço. Abra a conversa e diga: digita, e o texto.")
-        abrir_app("whatsapp:", "https://web.whatsapp.com")
+        mostrar_whatsapp()
     elif MEXER_NO_WINDOWS.fullmatch(comando) and (tela := next(((nome, endereco) for padrao, nome, endereco in TELAS_DO_WINDOWS if re.search(rf"\b(?:{padrao})\b", comando)), None)):
         falar(f"Abri a tela de {tela[0]}. " + ("Ligar e desligar é com um clique." if tela[0] in ("bluetooth", "Wi-Fi") else "O resto é por ali."))
         os.startfile(tela[1])
@@ -5821,7 +5889,7 @@ def executar_um(comando):
         aguardando_musica = True
     elif re.search(r"whats ?app|zap", comando):
         falar("Abrindo o WhatsApp")
-        abrir_app("whatsapp:", "https://web.whatsapp.com")
+        mostrar_whatsapp()
     elif re.search(r"e-?mail", comando):
         ler_emails()
     elif "navegador" in comando:
