@@ -92,7 +92,8 @@ FRASES_FIXAS = frozenset((
     "Sem microfone. Digite os comandos.", "Qual música, senhor?", "Volume ajustado.", "Estes são alguns comandos, senhor.",
     "Abrindo o WhatsApp", "Abrindo o navegador", "Abrindo o YouTube", "Abrindo o Google", "Abrindo o bloco de notas",
     "Abrindo a calculadora", "Nenhum e-mail novo.", "Sua lista está vazia.", "Você não tem lembretes.",
-    "Não encontrei essa tarefa.", "Pesquisa interrompida.", *SAUDACOES.values(),
+    "Não encontrei essa tarefa.", "Pesquisa interrompida.", "Assunto encerrado. Podemos começar de novo.",
+    "Conversa encerrada. Quando precisar, é só me chamar.", *SAUDACOES.values(),
     *(frase for lista in VARIACOES.values() for frase in lista)))
 locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS | {com_tratamento(frase) for frase in FRASES_FIXAS}) if servico_de_voz else None
 
@@ -954,7 +955,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa",
+         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir YouTube")
@@ -1053,6 +1054,20 @@ class Pesquisador:
         self.mb = 0             # memória usada pela última pesquisa, para diagnóstico
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
         self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
+        self.seguindo = False   # ouvindo a continuação da conversa, sem precisar do nome
+
+    def em_conversa(self):
+        sessao = self.sessao
+        return bool(self.seguindo or self.etapa or (sessao and time.time() - sessao[-1]["quando"] < 1800))
+
+    def esquecer(self):
+        self.parar()
+        self.sessao = []
+        while True:
+            try:
+                self.prontas.get_nowait()
+            except queue.Empty:
+                return
 
     def configurada(self):
         return os.path.exists(ARQUIVO_PESQUISA) and tem_chave()
@@ -1329,8 +1344,28 @@ SOBRA = (r"(?:[, ]+(?:agora|a partir de (?:agora|hoje)|de agora em diante|daqui 
          r"por favor|jarvis|tá(?: bom)?|ok|viu|beleza|sempre|hoje|entendeu|certo))+$")
 NOVA_CONVERSA = (r"\b(?:nov[oa]|outr[oa]) (?:ciclo(?: de conversas?)?|conversa|assunto)\b|"
                  r"\b(?:mud\w+|troc\w+) de (?:assunto|conversa)\b|"
-                 r"\b(?:limp\w+|apag\w+|encerr\w+|sai(?:a|r)?|esque[cç]\w+) (?:d?(?:a|o|essa|esse|nossa|nosso)) (?:conversa|assunto)\b")
+                 r"\b(?:limp\w+|apag\w+|esque[cç]\w+) (?:d?(?:a|o|essa|esse|nossa|nosso)) (?:conversa|assunto)\b")
 ESQUECER = r"^(?:não |ah |tá |então |agora )*esque[cç](?:e|a) (?!de\b)"
+
+
+ENCERRAR_CONVERSA = re.compile(
+    r"\b(?:encerr\w+|termin\w+|finaliz\w+|acab\w+|fech\w+|par[ae]r?|sa(?:i|ir|ia)|chega|fim|desligar?) (?:com )?"
+    r"(?:(?:d?(?:a|o|e|essa|esse|esta|este)|nossa|nosso) )*(?:conversa|papo|bate[- ]papo|assunto)\b|"
+    r"\b(?:conversa|papo|assunto) (?:encerrad[oa]|terminad[oa]|finalizad[oa])\b|\b(?:se retir(?:e|a|ar)|pode (?:ir embora|se retirar))\b")
+
+
+def quer_encerrar(comando):
+    """É para encerrar a conversa? O Jarvis continua aberto, só volta a esperar pelo nome."""
+    return bool(ENCERRAR_CONVERSA.search(comando)) and len(comando.split()) <= 10 and not (
+        re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando) or re.search(r"\bnão (?:\w+ )?(?:encerr|termin|finaliz|acab|fech|par|sai)", comando))
+
+
+def encerrar_conversa():
+    """Para a pesquisa, joga fora a resposta que ia ser falada e esquece o assunto."""
+    global aguardando_musica
+    aguardando_musica = False
+    pesquisador.esquecer()
+    falar("Conversa encerrada. Quando precisar, é só me chamar.")
 
 
 def comando_de_conversa(comando):
@@ -1340,8 +1375,7 @@ def comando_de_conversa(comando):
         return False
     esquecer = re.search(ESQUECER, comando) and not comando.startswith("não ")
     if pesquisador and (esquecer or re.search(NOVA_CONVERSA, comando)):
-        pesquisador.parar()
-        pesquisador.sessao = []
+        pesquisador.esquecer()
     achado = re.search(CHAMAR, comando)
     if re.search(NAO_CHAMAR, comando):
         novo = "senhor"
@@ -1842,7 +1876,7 @@ class Barra:
     CAIXA = "#13283c"
     AVISO = 24  # altura da linha "pode continuar"
 
-    def __init__(self, raiz, ao_clicar):
+    def __init__(self, raiz, ao_clicar, ao_encerrar):
         self.topo = tk.Toplevel(raiz, bg=self.TRANSPARENTE)
         self.topo.withdraw()
         self.topo.overrideredirect(True)
@@ -1851,7 +1885,7 @@ class Barra:
         self.topo.geometry(f"{self.LARGURA}x{self.ALTURA}+{x}+0")
         self.tela = tk.Canvas(self.topo, bg=self.TRANSPARENTE, highlightthickness=0, cursor="hand2")
         self.tela.pack(fill="both", expand=True)
-        self.ao_clicar = ao_clicar
+        self.ao_clicar, self.ao_encerrar = ao_clicar, ao_encerrar
         self.tela.bind("<Button-1>", self.clicou)
         self.tela.bind("<Button-3>", lambda evento: self.esconder())
         self.estado, self.dados = None, None
@@ -1864,6 +1898,10 @@ class Barra:
 
     def clicou(self, evento):
         """Clique numa manchete abre a notícia; no resto da barra, abre o Jarvis."""
+        if any("encerrar" in self.tela.gettags(item) for item in self.tela.find_overlapping(evento.x, evento.y, evento.x, evento.y)):
+            self.esconder()
+            self.ao_encerrar()
+            return
         linha = (evento.y - 36) // 54
         noticias = self.dados["lista"] if self.estado == "noticias" else []
         self.esconder()
@@ -1958,7 +1996,9 @@ class Barra:
             getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(
                 x1, x2, altura - (self.AVISO if self.seguindo else 0))
             if self.seguindo:
-                c.create_text((x1 + x2) / 2, altura - 15, text="●  Pode continuar falando", fill="#3ddc97", font=("Segoe UI", 9))
+                c.create_text(x1 + 26, altura - 15, text="●  Pode continuar falando", anchor="w", fill="#3ddc97", font=("Segoe UI", 9))
+                if self.estado != "pesquisa":  # o cartão da pesquisa já tem o botão em cima
+                    self.pintar_encerrar(x2 - 16, altura - 15)
             return
         raio = min(18, altura / 2)
         # Só os cantos de baixo são redondos: a barra sai do topo da tela
@@ -1987,11 +2027,21 @@ class Barra:
                 h = 2 + (h + 4) * locutor.nivel
             self.tela.coords(item, x, y - h, x, y + h)
 
+    def pintar_encerrar(self, x, y):
+        """Botão de encerrar a conversa, terminando em x."""
+        texto = self.tela.create_text(x - 10, y, text="✕  Encerrar", anchor="e", fill="#ffb4a8", font=("Segoe UI", 9), tags="encerrar")
+        a, b, c, d = self.tela.bbox(texto)
+        caixa_redonda(self.tela, a - 10, y - 11, x, y + 11, 11, self.CAIXA, tags="encerrar", fundo=FUNDO)
+        self.tela.tag_raise(texto)
+
     def pintar_linha(self, x1, x2, altura):
         self.reator(x1 + 24, altura / 2, 10)
         cor = APAGADO if self.estado == "pensando" else TEXTO
         self.tela.create_text(x1 + 46, altura / 2, text=self.texto(), anchor="w", fill=cor,
                               font=("Segoe UI", 11), width=380)
+        if (self.estado, self.dados) == ("ouvindo", "Pode continuar..."):
+            self.pintar_encerrar(x2 - 14, altura / 2)
+            return
         for i in range(4):  # ondinhas de voz
             x, y = x2 - 30 + i * 5, altura / 2
             self.ondas.append((self.tela.create_line(x, y - 2, x, y + 2, fill=AZUL, width=2), x, y))
@@ -2041,6 +2091,7 @@ class Barra:
         self.reator(x1 + 26, 23, 9)
         self.tela.create_text(x1 + 44, 23, text="PESQUISA" if self.dados["pesquisou"] else "RESPOSTA", anchor="w", fill=AZUL,
                               font=("Segoe UI", 9, "bold"))
+        self.pintar_encerrar(x2 - 16, 21)
         self.tela.create_text(x1 + 26, 42, text=self.resumo(), anchor="nw", fill=TEXTO, font=("Segoe UI", 11), width=430)
         sites = "  ·  ".join(dict.fromkeys(dominio(item["link"]) for item in fontes)) or "Sem fontes: resposta da própria IA"
         self.tela.create_text(x1 + 26, altura - 18, text=encurtar(self.tela, sites, ("Segoe UI", 9), 420), anchor="w",
@@ -2231,6 +2282,7 @@ class Janela:
         acoes.pack_propagate(False)
         self.atalhos = tk.Frame(acoes, bg=FUNDO)
         self.atalhos.pack(fill="both", expand=True)
+        self.botao_encerrar = Botao(self.atalhos, "Encerrar conversa", self.encerrar, letra="#ffb4a8")
         for texto, comando in self.ATALHOS:
             if texto == "Ajuda":
                 musica = Botao(self.atalhos, "Música", lambda: abrir_menu(musica, self.opcoes_musica()))
@@ -2243,6 +2295,7 @@ class Janela:
         self.botao_parar = Botao(self.faixa, "Parar pesquisa", lambda: self.enviar("parar a pesquisa"), letra="#ffb4a8")
         self.botao_pausar = Botao(self.faixa, "Pausar", lambda: locutor and locutor.pausar())
         self.botao_calar = Botao(self.faixa, "Parar de falar", lambda: locutor and locutor.parar(), letra="#ffb4a8")
+        self.botao_encerrar_fala = Botao(self.faixa, "Encerrar conversa", self.encerrar, letra="#ffb4a8")
         self.rotulo_voz = tk.Label(self.faixa, text="", anchor="w", font=("Segoe UI", 10), fg=AZUL, bg=FUNDO)
         self.raiz.bind("<Escape>", lambda evento: locutor and locutor.parar())
 
@@ -2263,7 +2316,7 @@ class Janela:
         self.mostrar_voz_ligada()
         self.raiz.deiconify()
         self.bandeja = Bandeja(self, icone)
-        self.barra = Barra(self.raiz, self.mostrar)
+        self.barra = Barra(self.raiz, self.mostrar, self.encerrar)
         self.raiz.protocol("WM_DELETE_WINDOW", self.esconder)
         self.raiz.bind("<Unmap>", self.minimizou)
 
@@ -2334,6 +2387,9 @@ class Janela:
             locutor.parar()  # um pedido novo interrompe a resposta antiga
         self.fila_comandos.put(comando)
 
+    def encerrar(self):
+        self.enviar("encerrar conversa")
+
     def pedir(self, texto):
         print(f"Você: {texto}")
         self.enviar(re.sub(r"^jarvis\b[, ]*", "", texto))
@@ -2354,16 +2410,18 @@ class Janela:
     def acompanhar_voz(self):
         """Mostra o que a voz e a pesquisa estão fazendo. Chamada o tempo todo; só redesenha o que mudou."""
         estado, etapa = locutor.estado if locutor else None, (pesquisador.etapa if pesquisador else "") or ""
-        visto = estado, etapa, bool(locutor and locutor.ligada)
+        conversa = bool(pesquisador and pesquisador.em_conversa())
+        visto = estado, etapa, bool(locutor and locutor.ligada), conversa
         if visto != self.fala_vista:
             self.fala_vista = visto
-            for item in (self.botao_parar, self.botao_calar, self.botao_pausar, self.rotulo_voz):
+            for item in (self.botao_parar, self.botao_calar, self.botao_pausar, self.rotulo_voz, self.botao_encerrar,
+                         self.botao_encerrar_fala):
                 item.pack_forget()
             if estado or etapa:
                 self.atalhos.pack_forget()
                 self.faixa.pack(fill="both", expand=True)
                 self.botao_pausar.mudar("Continuar" if estado == "pausada" else "Pausar")
-                for botao in ((self.botao_calar, self.botao_pausar) if estado else ()) + ((self.botao_parar,) if etapa else ()):
+                for botao in ((self.botao_encerrar_fala,) if conversa else ()) + ((self.botao_calar, self.botao_pausar) if estado else ()) + ((self.botao_parar,) if etapa else ()):
                     botao.pack(side="right", padx=(8, 0))
                 self.rotulo_voz.config(text={"preparando": "Preparando a voz...", "falando": "Falando",
                                              "pausada": "Fala pausada"}.get(estado, etapa))
@@ -2371,6 +2429,8 @@ class Janela:
             else:
                 self.faixa.pack_forget()
                 self.atalhos.pack(fill="both", expand=True)
+                if conversa:  # antes dos atalhos: em janela estreita quem perde espaço são eles
+                    self.botao_encerrar.pack(side="right", before=self.atalhos.pack_slaves()[0])
             self.mostrar_voz_ligada()
             self.mudar_status(self.ultimo_status)
             for i, risco in enumerate(self.riscos):
@@ -2946,6 +3006,7 @@ def trabalhar(janela):
                     time.sleep(0.2)
                     continue
                 na_conversa = conversando and not pesquisador.etapa and time.time() < ate
+                pesquisador.seguindo = na_conversa
                 if ate and not na_conversa:
                     ate = 0
                     mostrar_barra("fim")
@@ -2984,8 +3045,11 @@ def trabalhar(janela):
                 pesquisador.falado, pesquisador.continuando = falado, continuando
                 conversando = falado and not re.search(SEM_CONVERSA, comando)
                 ate, anterior = 0, comando
-                if falado and not aguardando_musica and (AGRADECER.fullmatch(comando)
-                                                         or (continuando and ENCERRAR.fullmatch(comando))):
+                pesquisador.seguindo = False
+                if quer_encerrar(comando) or (continuando and not aguardando_musica and ENCERRAR.fullmatch(comando)):
+                    encerrar_conversa()
+                    conversando, anterior = False, ""
+                elif falado and not aguardando_musica and AGRADECER.fullmatch(comando):
                     falar("Às ordens, senhor.")
                     conversando = False
                 else:
