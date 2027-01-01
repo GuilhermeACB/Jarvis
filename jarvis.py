@@ -59,6 +59,7 @@ except ImportError:
 # Jeitos diferentes de dizer a mesma coisa, para não soar repetitivo
 VARIACOES = {
     "Sim, senhor?": ("Sim, senhor?", "Pois não?", "Às suas ordens.", "Estou ouvindo."),
+    "Às ordens, senhor.": ("Às ordens, senhor.", "Disponha.", "Sempre que precisar."),
     "Certo.": ("Certo.", "Certamente.", "Pois não.", "Feito."),
     "Anotado, senhor.": ("Anotado, senhor.", "Está na sua lista.", "Devidamente anotado."),
     "Ainda não sei fazer isso.": ("Ainda não sei fazer isso.", "Receio que isso ainda esteja fora do meu alcance."),
@@ -154,6 +155,12 @@ class Escuta:
             self.lidos.append(self.fila.popleft())
             return self.lidos[-1]
 
+    def esquecer(self):
+        """Joga fora o que foi gravado até agora, como o eco do fim da fala do Jarvis."""
+        with self.aviso:
+            self.fila.clear()
+            self.lidos.clear()
+
     def devolver(self):
         """Nada foi dito ainda: o finzinho do que já foi lido volta para a próxima escuta."""
         with self.aviso:
@@ -226,7 +233,7 @@ PAUSA_PALPITE = 0.3  # com este silêncio já manda reconhecer; se a pessoa cont
 
 def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
     """Escuta uma frase, mostrando o texto enquanto ela é falada, e devolve em minúsculas ('' se não entender).
-    "atento": o nome já foi dito, então tudo que vier é pedido."""
+    "atento": o nome já foi dito, então tudo que vier é pedido. Com "conversa", o nome, se vier, continua na frase."""
     escuta, bloco = microfone.stream, microfone.CHUNK / microfone.SAMPLE_RATE
     escuta.ceder = ceder
     limite = escuta.limite() or reconhecedor.energy_threshold
@@ -296,7 +303,45 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
         return texto.lower()
     certo = arrumar(texto if resto is None else resto)
     print(f"Você: {certo or 'Jarvis'}")
-    return (("jarvis " if resto is not None and not atento else "") + certo.lower().rstrip("?")).strip()
+    return (("jarvis " if resto is not None and atento is not True else "") + certo.lower().rstrip("?")).strip()
+
+
+# ---------- Conversa contínua ----------
+CONVERSA = 12  # segundos ouvindo sem precisar do nome, depois de cada resposta
+# Depois destes pedidos o som é da música ou do vídeo, e não do usuário
+SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|spotify|youtube|pausa|pausar|pause|continu\w+|"
+                r"próxima|pula|pular)\b")
+GENTILEZA = r"(?:(?:não|é|ok|está|certo|muito|beleza|então|tudo|bem|bom|ah|perfeito|legal|por enquanto|era|jarvis)[, ]+)*"
+AGRADECER = re.compile(GENTILEZA + r"(?:obrigad[oa]|valeu|(?:é )?só isso|mais nada|nada não)"
+                       r"(?:[, ]+(?:por enquanto|jarvis|mesmo|senhor|obrigad[oa]|valeu|por hoje|tchau|pela ajuda|é só isso|só isso))*")
+# Sem o nome, estas palavras só encerram a conversa; desligar o Jarvis exige chamá-lo
+ENCERRAR = re.compile(GENTILEZA + r"(?:tchau|até (?:logo|mais|já|amanhã)|sair|desligar?|encerrar?|(?:pode )?parar?|chega|silêncio|"
+                      r"quieto|cala a boca|deixa(?: pra| para)?(?: lá)?|nada|pode descansar)(?:[, ]+(?:jarvis|obrigad[oa]|tchau))*")
+DIA = (r"(?:(?:para |no |na |o )?(?:hoje|amanhã|depois de amanhã|(?:segunda|terça|quarta|quinta|sexta)(?:[- ]feira)?|sábado|domingo|"
+       r"fim de semana|semana que vem))")
+
+
+def completar(comando, anterior):
+    """Junta uma continuação curta ao pedido anterior: depois do clima, "e amanhã" quer dizer o clima de amanhã."""
+    if re.fullmatch(r"(?:pode |então )?continu(?:a|ar|e)(?: falando| explicando)?|(?:fala|conta|diga) mais", comando):
+        return "me explica mais sobre isso"
+    if re.search(PEDIDO_CLIMA, anterior):
+        achado = re.fullmatch(rf"(?:(?:e|mas|então) )?(?:({DIA})|(?:em|no|na|lá em) ([^\W\d][\w ]{{2,40}}))", comando)
+        if achado and achado[1]:
+            lugar = lugar_do_clima(anterior)
+            return f"previsão do tempo {achado[1]}" + (f" em {lugar}" if lugar else "")
+        if achado:
+            return f"previsão do tempo em {achado[2]}"
+    return comando
+
+
+def eco(frase):
+    """O microfone ouviu o fim da fala do próprio Jarvis?"""
+    if not (locutor and locutor.ultima):
+        return False
+    so_palavras = lambda texto: " ".join(re.findall(r"\w+", texto.lower()))
+    dito, fim = so_palavras(frase), so_palavras(locutor.ultima[0]).split()[-15:]
+    return len(dito.split()) >= 2 and f" {dito} " in f" {' '.join(fim)} "
 
 
 # ---------- Correção do que foi falado ----------
@@ -887,7 +932,7 @@ def mudar_volume(comando):
     falar("Volume ajustado.")
 
 
-AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "parar a pesquisa  ·  histórico de pesquisas",
+AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
          "repete  ·  fala mais devagar  ·  configurar voz",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  próxima música  ·  pausa",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
@@ -925,6 +970,9 @@ def falar_noticias(comando):
     for i, noticia in enumerate(noticias):
         mostrar_barra("noticias", {"lista": noticias, "atual": i})
         falar(noticia["titulo"], na_barra=False)
+    if pesquisador:  # para dar para perguntar "fala mais sobre a segunda"
+        lista = "\n".join(f"{i}. {noticia['titulo']}" for i, noticia in enumerate(noticias, 1))
+        pesquisador.sessao = (pesquisador.sessao + [{"quando": time.time(), "pergunta": comando, "texto": lista}])[-4:]
 
 
 # ---------- Pesquisa na internet ----------
@@ -979,6 +1027,8 @@ class Pesquisador:
         self.trabalho = None
         self.reserva = None     # serviço já aberto, esperando a próxima pergunta
         self.falado = False     # o pedido atual veio da voz, e não do teclado
+        self.continuando = False  # veio na continuação da conversa, sem o nome
+        self.ignorou = False    # a IA achou que a última frase não era com o Jarvis
         self.mb = 0             # memória usada pela última pesquisa, para diagnóstico
         self.prontas = queue.Queue()  # respostas esperando para serem faladas
         self.sessao = []        # perguntas e respostas desta conversa, para dar contexto
@@ -988,7 +1038,7 @@ class Pesquisador:
 
     def perguntar(self, pergunta, de_novo=False):
         self.parar()
-        guardada = None if de_novo else self.no_cache(pergunta)
+        guardada = None if de_novo or self.continuando else self.no_cache(pergunta)
         if guardada:
             self.entregar({**guardada, "cache": True})
             return
@@ -1117,7 +1167,7 @@ class Pesquisador:
     def rodar(self, numero, pergunta, contexto):
         comeco, entregue, erro = time.time(), False, None
         try:
-            for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado,
+            for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "falado": self.falado, "continuando": self.continuando,
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -1133,6 +1183,15 @@ class Pesquisador:
                     erro = recado["texto"]
                 elif recado["tipo"] == "medida":
                     self.mb = recado["mb"]
+                elif recado["tipo"] == "resposta" and recado.get("ignorar"):
+                    with self.trava:
+                        if numero != self.numero:
+                            return
+                        self.etapa = self.trabalho = None
+                    self.ignorou = True
+                    print("(Não pareceu ser comigo. Para continuar, diga \"Jarvis\".)")
+                    mostrar_barra("fim")
+                    return
                 elif recado["tipo"] == "resposta":
                     # Entrega já: fechar o navegador e limpar os arquivos pode levar uns segundos
                     with self.trava:
@@ -1170,14 +1229,16 @@ class Pesquisador:
         self.prontas.put(item)
 
     def falar_prontas(self):
-        """Chamada pelo ciclo de voz, para duas falas nunca se misturarem."""
+        """Chamada pelo ciclo de voz, para duas falas nunca se misturarem. Devolve se falou alguma coisa."""
+        falou = False
         while not self.prontas.empty():
-            item = self.prontas.get()
+            item, falou = self.prontas.get(), True
             if "erro" in item:
                 falar(item["erro"], tom="alerta")
             else:
                 self.mostrar_falando(item)
             mostrar_barra("fim")
+        return falou
 
     ESPERAR_VOZ = 2.5  # segundos; passou disso, o texto aparece mesmo sem som
 
@@ -1713,6 +1774,7 @@ class Barra:
     CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda", "pesquisa")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"
+    AVISO = 24  # altura da linha "pode continuar"
 
     def __init__(self, raiz, ao_clicar):
         self.topo = tk.Toplevel(raiz, bg=self.TRANSPARENTE)
@@ -1729,7 +1791,7 @@ class Barra:
         self.estado, self.dados = None, None
         self.tamanho = self.alvo = (120, 8)
         self.some_em = None
-        self.visivel = False
+        self.visivel = self.seguindo = False
         self.passo = 0
         self.desenhado = None  # o que já está na tela, para não redesenhar à toa
         self.pulso, self.ondas = None, []
@@ -1745,12 +1807,23 @@ class Barra:
             self.ao_clicar()
 
     def mostrar(self, estado, dados=None):
+        if estado == "continuar":  # o Jarvis respondeu e segue ouvindo: o cartão da resposta fica até a conversa acabar
+            if self.visivel and (self.estado in self.CARTOES or (self.estado, self.dados) == ("ouvindo", "Pode continuar...")):
+                self.some_em = None
+                if self.estado in self.CARTOES and not self.seguindo:  # o cartão ganha uma linha avisando que ele ouve
+                    self.seguindo, self.desenhado = True, None
+                    self.alvo = (self.alvo[0], self.alvo[1] + self.AVISO)
+                return
+            estado, dados = "ouvindo", "Pode continuar..."
+        if estado == "fim" and self.seguindo:  # a conversa acabou: tira o aviso
+            self.seguindo, self.desenhado = False, None
+            self.alvo = (self.alvo[0], self.alvo[1] - self.AVISO)
         if estado == "fim":  # o Jarvis terminou: os cartões ficam mais tempo para dar para ler
             self.some_em = time.time() + ({"lembrete": 30, "ajuda": 15, "pesquisa": 12}.get(self.estado, 6)
                                           if self.estado in self.CARTOES else 1.5)
             return
         self.estado, self.dados, self.some_em = estado, dados, None
-        self.desenhado = None
+        self.desenhado, self.seguindo = None, False
         if estado == "clima":
             self.alvo = (480, 184)
         elif estado == "hora":
@@ -1816,7 +1889,10 @@ class Barra:
         x1, x2 = (self.LARGURA - largura) / 2, (self.LARGURA + largura) / 2
         if pronto:  # parada, ganha bordas suaves; em movimento basta a forma simples
             caixa_redonda(c, x1, -30, x2, altura, 18, FUNDO, "#1b6f8f")
-            getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(x1, x2, altura)
+            getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(
+                x1, x2, altura - (self.AVISO if self.seguindo else 0))
+            if self.seguindo:
+                c.create_text((x1 + x2) / 2, altura - 15, text="●  Pode continuar falando", fill="#3ddc97", font=("Segoe UI", 9))
             return
         raio = min(18, altura / 2)
         # Só os cantos de baixo são redondos: a barra sai do topo da tela
@@ -2777,13 +2853,25 @@ def trabalhar(janela):
             falar("Sem microfone. Digite os comandos.")
         mostrar_barra("fim")
 
-        ativo = True
+        ativo, conversando, ate, anterior = True, False, 0, ""
+
+        def seguir():
+            """Acabou de responder: continua ouvindo por um tempo, sem precisar do nome."""
+            nonlocal ate
+            time.sleep(0.25)  # o finzinho da voz do Jarvis ainda está no ar
+            microfone.stream.esquecer()
+            ate = time.time() + CONVERSA
+            mostrar_barra("continuar")
+
         while ativo:
             if locutor:
                 locutor.nova_vez()
             avisar_lembretes()
-            pesquisador.falar_prontas()
-            falado = False
+            if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
+                seguir()
+            if pesquisador.ignorou:
+                pesquisador.ignorou = conversando = False
+            falado = continuando = False
             try:
                 comando = janela.fila_comandos.get_nowait()
             except queue.Empty:
@@ -2791,9 +2879,13 @@ def trabalhar(janela):
                     status(pesquisador.etapa or "Microfone desligado. Digite um comando.")
                     time.sleep(0.2)
                     continue
-                status(pesquisador.etapa or "Ouvindo... diga \"Jarvis\"")
+                na_conversa = conversando and not pesquisador.etapa and time.time() < ate
+                if ate and not na_conversa:
+                    ate = 0
+                    mostrar_barra("fim")
+                status(pesquisador.etapa or ("Pode continuar, estou ouvindo..." if na_conversa else "Ouvindo... diga \"Jarvis\""))
                 frase = ouvir(reconhecedor, microfone, espera=0.4 if pesquisador.etapa else 1,
-                              ceder=lambda: not pesquisador.prontas.empty())
+                              ceder=lambda: not pesquisador.prontas.empty(), atento="conversa" if na_conversa else False)
                 if not janela.ouvindo:
                     continue
                 chamado = re.search(NOME + "(.*)", frase)
@@ -2812,17 +2904,30 @@ def trabalhar(janela):
                             mostrar_barra("fim")
                 elif aguardando_musica and frase:
                     comando = frase
+                elif na_conversa and frase and not eco(frase):
+                    comando, falado, continuando = completar(frase, anterior), True, True
                 else:
+                    if na_conversa:
+                        mostrar_barra("continuar")
                     continue
             if comando:
                 if locutor:
                     locutor.nova_vez()
                 status("Processando...")
                 mostrar_barra("pensando", comando)
-                pesquisador.falado = falado
-                ativo = executar(comando)
+                pesquisador.falado, pesquisador.continuando = falado, continuando
+                conversando = falado and not re.search(SEM_CONVERSA, comando)
+                ate, anterior = 0, comando
+                if falado and not aguardando_musica and (AGRADECER.fullmatch(comando)
+                                                         or (continuando and ENCERRAR.fullmatch(comando))):
+                    falar("Às ordens, senhor.")
+                    conversando = False
+                else:
+                    ativo = executar(comando)
                 if not pesquisador.etapa:
                     mostrar_barra("fim")
+                    if ativo and conversando and not aguardando_musica and pesquisador.prontas.empty():
+                        seguir()
         janela.fila_tela.put(None)  # "Jarvis, desligar" fecha a janela
     except Exception as erro:
         print(f"Erro: {erro}")

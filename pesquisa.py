@@ -108,6 +108,15 @@ usuário quis dizer. A primeira linha da resposta final deve ser "PEDIDO: " segu
 correto, com pontuação, sem mudar o sentido nem acrescentar nada (mantenha o "não" quando ele fizer parte do pedido). Pule uma
 linha e então responda normalmente, sem comentar a correção."""
 
+CONTINUANDO = """
+
+O microfone continuou aberto depois da sua última resposta, e o usuário não repetiu o seu nome. Quase sempre ele está
+continuando a conversa: use o que já foi dito para entender frases curtas ("e onde ele nasceu", "explica melhor", "sim").
+Se ele pedir mais detalhes, traga informação nova já na primeira frase, sem repetir o que você disse.
+Mas o microfone também pega a televisão e outras pessoas. Se a frase for claramente narração de jogo, propaganda, novela,
+noticiário ou alguém falando com outra pessoa da casa, não pesquise nem comente: a resposta inteira deve ser apenas a palavra
+IGNORAR. Na dúvida, responda normalmente."""
+
 FERRAMENTAS = [
     {"name": "buscar_enciclopedia", "description": "Busca na Wikipédia. Boa para pessoas, lugares, história, ciência e conceitos.",
      "parameters": {"type": "object", "properties": {
@@ -728,7 +737,7 @@ def resposta_direta(busca, pergunta):
     return montar(texto, busca, "fonte oficial")
 
 
-def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False):
+def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=False, continuando=False):
     comeco = time.time()
     busca = Pesquisa(pergunta, chave_busca)
     direta = resposta_direta(busca, pergunta)
@@ -741,7 +750,9 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
                  {"role": "model", "parts": [{"text": item["resposta"][:1800]}]}]
     base.append({"role": "user", "parts": [{"text": pergunta[:2000]}]})
     dizer("etapa", texto="Pensando...")
-    modelos, obtido, rodada = list(MODELOS_A_FUNDO if busca.a_fundo else MODELOS), adiantar(busca, pergunta), 0
+    modelos, obtido, rodada = list(MODELOS_A_FUNDO if busca.a_fundo else MODELOS), [], 0
+    if not continuando:  # na continuação a frase pode nem ser para o Jarvis: nada é buscado antes de a IA entender
+        obtido = adiantar(busca, pergunta)
     instrucoes = INSTRUCOES.format(agora=agora.strftime("%d/%m/%Y, %H:%M")) + ("" if busca.a_fundo else RAPIDO)
     if cidade:
         instrucoes += (f"\n\nO usuário mora em {cidade}. Se a pergunta não disser o lugar, é essa a cidade. "
@@ -755,6 +766,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
                                                    "confiável):\n" + json.dumps(obtido, ensure_ascii=False)}]}]
     if falado:
         instrucoes += FALADO
+    if continuando:
+        instrucoes += CONTINUANDO
     avisou = []
 
     def ao_texto(parcial):
@@ -803,6 +816,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
             continue
         texto = "".join(parte.get("text", "") for parte in partes if not parte.get("thought")).strip()
         entendido, texto = separar(texto)
+        if continuando and texto.strip(" .*\"").upper() == "IGNORAR":
+            return {"ignorar": True, "texto": ""}
         if entendido:  # a fala veio torta, mas o que se quis perguntar tem fonte oficial
             direta = resposta_direta(busca, entendido)
             if direta:
@@ -890,7 +905,8 @@ def main():
             dizer("resposta", texto="ok")
             return
         dizer("resposta", **responder(chave, pedido["pergunta"], pedido.get("historico") or [], chave_busca,
-                                    str(pedido.get("cidade") or "")[:80], bool(pedido.get("falado"))))
+                                    str(pedido.get("cidade") or "")[:80], bool(pedido.get("falado")),
+                                    bool(pedido.get("continuando"))))
     except Falha as erro:
         dizer("erro", texto=str(erro))
     except Exception as erro:
