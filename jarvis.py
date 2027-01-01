@@ -1280,7 +1280,8 @@ AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "depois da resposta, conti
          "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
-         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)")
+         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "timer de 10 minutos  ·  meus lembretes", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
+         "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC")
 
 
 def buscar_noticias(assunto=""):
@@ -1686,6 +1687,7 @@ def encerrar_conversa():
     """Para a pesquisa, joga fora a resposta que ia ser falada e esquece o assunto."""
     global aguardando_musica
     aguardando_musica = False
+    esquecer_confirmacao()
     pesquisador.esquecer()
     falar("Conversa encerrada. Quando precisar, é só me chamar.")
 
@@ -1870,6 +1872,233 @@ def comando_de_abrir(comando):
     return True
 
 
+# ---------- Controlar o computador ----------
+CORTESIA = r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|me|agora|vai|então|aí|e|já|jarvis) )*"
+FECHAR = re.compile(CORTESIA + r"(?P<acao>fech(?:a|ar|e|ou)|minimiz(?:a|ar|e)) (?P<nome>.+)")
+PRINT = re.compile(CORTESIA + r"(?:(?:tir\w+|faz\w*|faça|bat\w+|salv\w+|captur\w+|d[áa]r?) )?(?:(?:um|uma|o|a) )?"
+                   r"(?:prints?(?: ?screen)?|captura|foto|screenshot|tela)(?: (?:d?[aeo]|dessa|desta|minha))?(?: (?:tela|computador|pc))?(?: (?:por favor|agora|aí|pra mim))*")
+BLOQUEAR = re.compile(CORTESIA + r"(?:bloque\w+|tranc\w+|trav\w+) (?:(?:o|a|meu|minha) )?(?:computador|pc|tela|máquina|windows|notebook)\b.*")
+ENERGIA = re.compile(CORTESIA + r"(?P<acao>deslig\w+|reinici\w+|suspend\w+|hibern\w+|(?:coloc\w+|bot\w+|põe) (?=.*\b(?:dormir|suspender|suspensão)\b)) ?"
+                     r"(?:(?:o|a|meu|minha) )?(?:computador|pc|máquina|windows|notebook)\b(?P<resto>.*)")
+NAO_DESLIGAR = re.compile(r"\b(?:cancel\w+|par[ae]r?|não|desist\w+|esque[cç]\w+)\b.*\b(?:deslig\w+|reinici\w+|suspen\w+)\b")
+CONFIRMAR = re.compile(r"(?:(?:sim|pode|claro|isso|confirmo|confirmado|com certeza|positivo|ok|tá|manda ver|desligar?|reiniciar?|suspender?|"
+                       r"por favor|jarvis|senhor)[, ]*)+")
+SO_EDUCACAO = re.compile(r"(?:(?:por favor|jarvis|senhor)[, ]*)+")
+NAVEGADORES = {"opera", "chrome", "msedge", "firefox", "brave", "vivaldi"}
+esperando_sim = None  # (ação, quando, até que horas vale o "sim")
+desligamento = None   # {"acao", "quando", "avisou"}: marcado para depois
+
+
+def esquecer_confirmacao():
+    global esperando_sim
+    esperando_sim = None
+
+
+def caminho_do_processo(janela):
+    dono = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(janela), ctypes.byref(dono))
+    abrir = ctypes.windll.kernel32.OpenProcess
+    abrir.restype = ctypes.c_void_p
+    processo = abrir(0x1000, False, dono.value)  # só consulta
+    if not processo:
+        return "", dono.value
+    texto, tamanho = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
+    ctypes.windll.kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(processo), 0, texto, ctypes.byref(tamanho))
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(processo))
+    return texto.value, dono.value
+
+
+def descricao_do_programa(caminho):
+    try:
+        lingua, pagina = win32api.GetFileVersionInfo(caminho, "\\VarFileInfo\\Translation")[0]
+        return win32api.GetFileVersionInfo(caminho, f"\\StringFileInfo\\{lingua:04x}{pagina:04x}\\FileDescription") or ""
+    except Exception:
+        return ""
+
+
+def janelas_abertas():
+    """[(nomes possíveis, grupo, janela)] do que está aberto na tela, menos o Windows e o próprio Jarvis."""
+    achadas = []
+
+    def ver(janela, _):
+        titulo, classe = win32gui.GetWindowText(janela), win32gui.GetClassName(janela)
+        if not titulo or not win32gui.IsWindowVisible(janela) or classe in ("Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"):
+            return True
+        oculta = ctypes.c_int()  # aplicativos da Loja suspensos contam como visíveis, mas não estão na tela
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(janela), 14, ctypes.byref(oculta), 4)
+        caminho, processo = caminho_do_processo(janela)
+        if oculta.value or processo == os.getpid():
+            return True
+        programa = os.path.splitext(os.path.basename(caminho))[0]
+        # Do título só vale o fim: "como fechar o Discord - Opera" é o Opera
+        nomes = [re.split(r" [-–—|] ", titulo)[-1]]
+        if programa.lower() == "applicationframehost":
+            grupo = janela
+        elif classe == "CabinetWClass":
+            nomes, grupo = [titulo, "Explorador de Arquivos", "pasta"], janela
+        else:
+            nomes, grupo = nomes + [programa, descricao_do_programa(caminho)], caminho or janela
+        achadas.append(([nome for nome in nomes if nome], grupo, janela))
+        return True
+    win32gui.EnumWindows(ver, None)
+    return achadas
+
+
+def achar_janelas(nome):
+    """(nome para falar, janelas) do programa pedido."""
+    abertas = janelas_abertas()
+    if re.fullmatch(r"(?:ess[ae]|est[ae]|a|o)? ?(?:janela|programa|aplicativo|jogo|app|aqui|isso|isto)(?: aqui| atual)?", nome):
+        frente = win32gui.GetForegroundWindow()
+        return next(((nomes[0], [janela]) for nomes, _, janela in abertas if janela == frente), (None, []))
+    pedido = re.sub(r"^navegador (?:(?:o|da|do) )?(?=\w)", "", nome)
+    if pedido in ("navegador", "internet"):
+        grupos = {grupo for nomes, grupo, _ in abertas if NAVEGADORES & {nome.lower() for nome in nomes}}
+        return "o navegador", [janela for _, grupo, janela in abertas if grupo in grupos]
+    achado = achar_programa(pedido, [(nome, grupo) for nomes, grupo, _ in abertas for nome in nomes])
+    return (achado[0], [janela for _, grupo, janela in abertas if grupo == achado[1]]) if achado else (None, [])
+
+
+def fechar_ou_minimizar(acao, nome):
+    nome = re.sub(r"(?:[, ]+(?:pra mim|para mim|por favor|agora|aí|jarvis))+$", "", nome).strip(" .,!?")
+    nome = re.sub(r"^(?:(?:o|a|os|as|meu|minha|aplicativo|app|programa|jogo|do|da|de) )+(?=\w)", "", nome)
+    if acao.startswith("minimiz") and re.fullmatch(r"(?:tudo|todas?(?: as)? janelas?|janelas)", nome):
+        import win32com.client
+        win32com.client.Dispatch("Shell.Application").MinimizeAll()
+        falar("Certo.")
+        return
+    certo, janelas = achar_janelas(nome)
+    if not janelas:
+        falar(f"Não encontrei {nome} aberto.")
+        return
+    certo = re.sub(r"[™®©]", "", certo).strip()
+    if acao.startswith("minimiz"):
+        for janela in janelas:
+            win32gui.ShowWindow(janela, win32con.SW_MINIMIZE)
+        falar(f"Minimizando {certo}")
+        return
+    falar(f"Fechando {certo}")
+    for janela in janelas:  # o mesmo que clicar no X: o programa ainda pode perguntar se quer salvar
+        try:
+            win32gui.PostMessage(janela, win32con.WM_CLOSE, 0, 0)
+        except pywintypes.error as erro:
+            print(f"(O Windows não deixou fechar: {erro.strerror})")
+    limite = time.time() + 4
+    while time.time() < limite and any(win32gui.IsWindow(j) and win32gui.IsWindowVisible(j) for j in janelas):
+        time.sleep(0.1)
+    if any(win32gui.IsWindow(j) and win32gui.IsWindowVisible(j) for j in janelas):
+        falar(f"{certo} ainda está aberto. Veja se ele está perguntando alguma coisa.")
+
+
+def pasta_dos_prints():
+    texto = ctypes.c_wchar_p()
+    guid = (ctypes.c_byte * 16).from_buffer_copy(b"\x81\xde\xbe\xb7\x94\xdf\x82\x46\xa7\xd8\x57\xa5\x26\x20\xb8\x6f")
+    if ctypes.windll.shell32.SHGetKnownFolderPath(guid, 0, None, ctypes.byref(texto)) == 0:
+        return texto.value
+    return os.path.join(os.path.expanduser("~"), "Pictures", "Screenshots")
+
+
+def tirar_print():
+    """Aperta Windows + Print Screen: o próprio Windows salva a imagem."""
+    pasta = pasta_dos_prints()
+    ver = lambda: set(os.listdir(pasta)) if os.path.isdir(pasta) else set()
+    antes = ver()
+    mostrar_barra("esconder")  # a barra do Jarvis não sai na foto
+    time.sleep(0.3)
+    for tecla, solta in ((win32con.VK_LWIN, 0), (win32con.VK_SNAPSHOT, 0), (win32con.VK_SNAPSHOT, 2), (win32con.VK_LWIN, 2)):
+        win32api.keybd_event(tecla, 0, solta | win32con.KEYEVENTF_EXTENDEDKEY, 0)
+    limite = time.time() + 4
+    while time.time() < limite and not ver() - antes:
+        time.sleep(0.1)
+    falar("Print salvo na pasta Capturas de Tela, em Imagens." if ver() - antes else "Não consegui tirar o print.")
+
+
+def desligar_computador(acao):
+    """Sem forçar: se houver algo sem salvar, o Windows segura e pergunta."""
+    if acao == "suspender":
+        ctypes.windll.PowrProf.SetSuspendState(False, False, False)
+    else:
+        subprocess.run(["shutdown", "/s" if acao == "desligar" else "/r", "/t", "0"], creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def conferir_desligamento():
+    """Chamada o tempo todo: avisa um minuto antes e desliga na hora marcada."""
+    global desligamento
+    marcado = desligamento
+    if not marcado:
+        return
+    falta = marcado["quando"] - time.time()
+    if falta < -120:  # o computador dormiu e passou da hora: não desliga de surpresa
+        desligamento = None
+    elif falta <= 0:
+        desligamento = None
+        desligar_computador(marcado["acao"])
+    elif falta <= 60 and not marcado["avisou"]:
+        marcado["avisou"] = True
+        falar(f"Atenção: vou {marcado['acao']} o computador em um minuto. Para impedir, diga: Jarvis, cancela.", tom="alerta")
+        mostrar_barra("fim")
+
+
+def alarme_antes_de(quando=0):
+    alarmes = [item["quando"] for item in ler_lembretes() if item["quando"] > quando]
+    return f" Atenção: o alarme das {datetime.datetime.fromtimestamp(min(alarmes)):%H:%M} não vai tocar." if alarmes else ""
+
+
+def comando_do_computador(comando):
+    """Fechar, minimizar, print, bloquear e desligar. Devolve False se não for com ele."""
+    global esperando_sim, desligamento
+    comando = " ".join(comando.split()).strip(" .,!?")
+    esperava, esperando_sim = esperando_sim, None
+    if esperava and time.time() < esperava[2]:
+        acao, quando, _ = esperava
+        if CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            if quando:
+                desligamento = {"acao": acao, "quando": quando, "avisou": quando - time.time() <= 60}
+                falar(f"Certo. Vou {acao} às {datetime.datetime.fromtimestamp(quando):%H:%M}. Para desistir, diga: cancela o desligamento.")
+            else:
+                falar({"desligar": "Desligando. Até logo.", "reiniciar": "Reiniciando. Até já.", "suspender": "Suspendendo. Até logo."}[acao])
+                desligar_computador(acao)
+            return True
+        if re.match(r"(?:não|nao|cancel\w+|deixa|nada|negativo|esque[cç]\w+)\b", comando):
+            falar(f"Certo, não vou {acao}.")
+            return True
+    if desligamento and (NAO_DESLIGAR.search(comando) or re.fullmatch(r"cancel\w+(?: isso)?|não", comando)):
+        acao, desligamento = desligamento["acao"], None
+        falar(f"Cancelado. Não vou {acao} o computador.")
+        return True
+    if re.search(PERGUNTA, comando) or re.search(ANOTAR, comando):
+        return False
+    if energia := ENERGIA.match(comando):
+        if re.search(r"\bnão\b", comando):
+            return False
+        acao = "desligar" if energia["acao"].startswith("deslig") else "reiniciar" if energia["acao"].startswith("reinici") else "suspender"
+        resto, agora, quando = re.sub(r"\b(?:por favor|agora|(?:pra|para) mim|(?:pra|para) dormir|em suspensão|jarvis)\b", " ", energia["resto"]).strip(), datetime.datetime.now(), None
+        if resto:
+            duracao = re.search(r"\b(?:em|daqui|dentro|depois|após)\b|\bminutos?\b|\bsegundos?\b|\bmeia hora\b", resto)
+            quando = horario_do_pedido(resto, agora, "timer" if duracao else "alarme")[0]
+            if not quando:
+                falar(f"Não entendi quando. Diga, por exemplo: {acao} o computador em trinta minutos.")
+                return True
+        quando = quando.timestamp() if quando else 0
+        esperando_sim = acao, quando, time.time() + 30
+        falar(f"Posso {acao} o computador " + (f"{dizer_quando(datetime.datetime.fromtimestamp(quando), agora)}?" if quando else "agora?")
+              + alarme_antes_de(quando))
+        esperando_sim = acao, quando, time.time() + 30  # conta a partir do fim da fala
+        return True
+    if BLOQUEAR.fullmatch(comando):
+        falar("Bloqueando a tela.")
+        ctypes.windll.user32.LockWorkStation()
+        return True
+    if PRINT.fullmatch(comando) and re.search(r"\b(?:print|captur|screenshot|tir\w+ (?:uma )?foto d)", comando):
+        tirar_print()
+        return True
+    if achado := FECHAR.match(comando):
+        if re.search(r"\b(?:lembretes?|alarmes?|tarefas?|conversa|assunto|pesquisa|aba|abas|jarvis)\b", achado["nome"]):
+            return False
+        fechar_ou_minimizar(achado["acao"], achado["nome"])
+        return True
+    return False
+
+
 def executar(comando):
     """Executa o comando. Devolve False quando for para encerrar."""
     pesquisa = re.search(r"\b(?:pesquisar?|pesquise|procurar?|procure)\b(?: por| sobre)? (.+)", comando)
@@ -1884,7 +2113,7 @@ def executar(comando):
 
     cancelar = re.search(TIRAR + r".*\b(lembretes?|timer|temporizador|alarmes?|despertador(?:es)?)\b", comando)
 
-    if not respondendo and (comando_de_alarme(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
+    if not respondendo and (comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
     elif cancelar:
@@ -2357,6 +2586,9 @@ class Barra:
             self.ao_clicar()
 
     def mostrar(self, estado, dados=None):
+        if estado == "esconder":
+            self.esconder()
+            return
         if estado == "continuar":  # o Jarvis respondeu e segue ouvindo: o cartão da resposta fica até a conversa acabar
             if self.visivel and (self.estado in self.CARTOES or (self.estado, self.dados) == ("ouvindo", "Pode continuar...")):
                 self.some_em = None
@@ -3440,6 +3672,7 @@ def trabalhar(janela):
                 locutor.nova_vez()
             avisar_lembretes()
             tocar_alarme()
+            conferir_desligamento()
             if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
                 seguir()
             if pesquisador.ignorou:
@@ -3507,6 +3740,7 @@ def trabalhar(janela):
                     encerrar_conversa()
                     conversando, anterior = False, ""
                 elif falado and not aguardando_musica and AGRADECER.fullmatch(comando):
+                    esquecer_confirmacao()
                     falar("Às ordens, senhor.")
                     conversando = False
                 else:
