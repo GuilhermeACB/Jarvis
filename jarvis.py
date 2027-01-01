@@ -520,7 +520,8 @@ class Palpite:
             return
         # O Google manda várias versões; se alguma delas ouviu o nome do Jarvis, é essa que vale
         versoes = [item.get("transcript", "") for item in achado.get("alternative", [])] if achado else []
-        self.texto = next((item for item in versoes if re.search(NOME, item.lower())), versoes[0] if versoes else "")
+        self.texto = next((item for item in versoes if re.search(NOME, item.lower())), None) or next(
+            (item for item in versoes[:3] if achar_nome(item)), versoes[0] if versoes else "")
 
     def pronto(self):
         return not self.tarefa.is_alive()
@@ -540,8 +541,18 @@ def ditar(texto):
         pesquisador.janela.fila_tela.put({"ditado": texto})
 
 
-def depois_do_nome(texto):
+def achar_nome(texto, so_com_pedido=False):
+    """Onde está o nome do Jarvis na frase. O microfone costuma escrever "Charles" ou "chaves" no lugar: no começo da frase, é ele.
+    "so_com_pedido": o nome sozinho pode ser a resposta de uma pergunta (uma música chamada "Chaves")."""
     achado = re.search(NOME, texto.lower())
+    if achado:
+        return achado
+    achado = NOME_TROCADO.match(texto.lower())
+    return None if achado and (so_com_pedido or aguardando_musica) and achado.end() == len(texto) else achado
+
+
+def depois_do_nome(texto, so_com_pedido=False):
+    achado = achar_nome(texto, so_com_pedido)
     return texto[achado.end():].strip() if achado else None
 
 
@@ -587,7 +598,7 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
                 final = Palpite(reconhecedor, microfone, pedacos)
             if parcial and parcial.pronto():
                 texto, parcial = parcial.texto, None
-                resto = depois_do_nome(texto)
+                resto = depois_do_nome(texto, bool(atento))
                 if resto is not None or (atento and texto):
                     if not chamado or not mostrado:
                         aquecer()
@@ -611,7 +622,7 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
         ditar("")
     if final.sem_rede:
         print("Sem acesso ao reconhecimento de voz. Verifique a internet.")
-    texto, resto = final.texto, depois_do_nome(final.texto)
+    texto, resto = final.texto, depois_do_nome(final.texto, bool(atento))
     if not texto:
         if mostrado:
             mostrar_barra("fim")
@@ -692,7 +703,12 @@ def arrumar(texto):
 
 
 # O nome, e os jeitos como o reconhecimento costuma escrevê-lo. Os pedaços só valem no começo da frase
-NOME = r"(?:\b(?:d?j[aá]r?vis|jarvi|jarves|jarbas|j[aá]r? vis|garvis)\b|^(?:jar|vis)\b)[,]?\s*"
+NOME = r"(?:\b(?:(?:d|t)?j[aá]r?vis|j[aá]rvix|jarvi|jarv[eê]s|jarvas|jarbas|j[aá]r? vis|garvis|[cs]h[aá]rvis|[jg][eé]rvis|harvis)\b|^(?:jar|vis)\b)[,]?\s*"
+# Nomes e palavras de verdade que o microfone escreve no lugar de "Jarvis": só valem no começo da frase, e não quando é a pessoa famosa ou as chaves mesmo
+NOME_TROCADO = re.compile(r"(?:(?:fala(?: comigo| aí)?|ô|ou|oi|ei|opa|olá|e aí|aí|escuta|acorda|bom dia|boa tarde|boa noite|porra|caralho|cara|mano|pô|então)[, ]+)*"
+                          r"(?:charles|charlis|charlies?|charlys?|chaves|ch[aá]vez|travis|davis|elvis)\b"
+                          r"(?! (?:brown|chaplin|darwin|xavier|leclerc|bukowski|bronson|manson|dickens|babbage|oliveira|scott|presley|costello|"
+                          r"d[aeo]s?|é|era|foi|são|está|tá|estava|disse|falou|morreu|e|ou|que|n[ao]|com|em|para|pra)\b)[,.!]?\s*")
 
 
 ARQUIVO_EMAIL = os.path.join(PASTA, "email.txt")
