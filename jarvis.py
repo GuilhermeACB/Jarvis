@@ -37,9 +37,10 @@ import urllib.request
 import uuid
 import webbrowser
 import winsound
+import zipfile
 import xml.etree.ElementTree
 from email.header import decode_header, make_header
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 
 try:
     import pywintypes
@@ -2390,21 +2391,153 @@ def mudar_volume(comando):
     falar("Volume ajustado.")
 
 
-AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  mais eco  ·  tira o eco  ·  coloca a voz do (nome)  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
-         "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca uma música do seu gosto  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
-         "que música é essa  ·  coloca (música) na fila  ·  toca músicas do (artista)  ·  toca o álbum (nome)",
-         "ganhei  ·  perdi  ·  como está o placar  ·  inicia o cronômetro  ·  cara ou coroa  ·  escolhe entre (isso) e (aquilo)",
-         "coloca leite na lista de compras  ·  minha lista de compras  ·  quanto é 15% de 230  ·  quantos dias faltam para o Natal",
-         "maximiza o Opera  ·  troca de janela  ·  abre meus downloads  ·  nova aba  ·  fecha a aba  ·  digita (texto)  ·  testa a internet",
-         "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
-         "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
-         "bom dia (resumo do dia)  ·  como está o PC  ·  curte essa música", "abaixa o Spotify  ·  deixa o Discord em 50  ·  força o fechamento do (programa)", "timer de 10 minutos  ·  meus lembretes  ·  me lembra de beber água a cada hora  ·  esvazia a lixeira", "pesquisar (algo)  ·  e-mail  ·  abrir (programa ou jogo)",
-         "fechar (programa)  ·  tira um print  ·  bloqueia o PC  ·  desliga o PC",
-         "olha a minha tela e diagnostica o erro  ·  por que o (jogo) fechou",
-         "meus e-mails  ·  lê o e-mail do (nome)  ·  marca todos os e-mails como lidos",
-         "modo jogo (abre tudo de uma vez)  ·  cria o modo jogo  ·  meus modos",
-         "lembra que (algo sobre você)  ·  o que você sabe sobre mim  ·  esquece que...")
+# A ajuda, por assunto. No menu, o que tem "(...)" vai para o campo de texto, para a pessoa completar; o resto já executa
+ASSUNTOS = (
+    ("Conversa", ("qualquer pergunta", "nova conversa", "encerrar conversa", "repete", "parar a pesquisa", "histórico de pesquisas", "me chama de (nome)", "meus apelidos", "fala mais formal", "seja mais resenha")),
+    ("Música", ("toca (música)", "coloca uma música do seu gosto", "coloca a playlist (nome)", "toca músicas do (artista)", "toca o álbum (nome)", "coloca (música) na fila", "que música é essa", "curte essa música",
+                "pausa", "volta a tocar", "próxima música", "música anterior")),
+    ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads",
+                             "nova aba", "fecha a aba", "tela cheia", "digita (texto)")),
+    ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
+    ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
+                             "me lembra de (algo) a cada hora", "meus lembretes")),
+    ("Tarefas e listas", ("anota (tarefa)", "minhas tarefas", "concluir tarefa (número)", "coloca (item) na lista de compras", "minha lista de compras", "bom dia")),
+    ("E-mail", ("meus e-mails", "lê o último e-mail", "lê o e-mail do (nome)", "marca todos os e-mails como lidos")),
+    ("Jogos e sorteios", ("ganhei", "perdi", "como está o placar", "inicia o cronômetro", "cara ou coroa", "joga um dado", "escolhe entre (isso) e (aquilo)")),
+    ("Contas, datas e notícias", ("quanto é (conta)", "quantos dias faltam para (data)", "que horas são", "previsão do tempo", "notícias", "cotação do dólar")),
+    ("Computador", ("volume (número)", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
+                    "desliga o computador", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
+    ("Voz", ("coloca a voz do Marcelo", "coloca a voz do Alistair", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
+    ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "faz uma cópia dos meus dados")))
+DICAS = ("Com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome.", "Depois da resposta, continue falando sem dizer meu nome.", "Dá para pedir duas coisas juntas: abre a Steam e toca um rock.")
+AJUDA = tuple(linha for assunto, comandos in ASSUNTOS for linha in (assunto.upper(), "  " + "  ·  ".join(comandos))) + ("DICAS", *("  " + dica for dica in DICAS))
+AJUDA_DE = re.compile(r"(?:(?:me|jarvis) )*(?:(?:ajuda|comandos|mostra os comandos|lista de comandos|o que (?:eu )?(?:posso|dá pra|dá para) (?:falar|pedir|fazer)|o que você (?:sabe fazer|faz|pode fazer)) )(?:com |de |do |da |dos |das |sobre |no |na |em |para |a |o |as |os |meus? |minhas? )*(?P<a>[\w -]+)")
+_PALAVRAS_DO_ASSUNTO = {"Conversa": "conversa papo", "Música": "música spotify som playlist", "Programas e janelas": "programa aplicativo janela navegador aba app", "Modos": "modo", "Alarmes e lembretes": "alarme lembrete despertador timer",
+                        "Tarefas e listas": "tarefa lista compra", "E-mail": "email mail gmail", "Jogos e sorteios": "jogo placar sorteio cronômetro partida", "Contas, datas e notícias": "conta data notícia clima tempo matemática",
+                        "Computador": "computador pc tela internet volume", "Voz": "voz eco fala", "Memória e dados": "memória dado"}
+
+
+def assunto_da_ajuda(texto):
+    palavras = {re.sub(r"s$", "", palavra) for palavra in sem_enfeite(texto.replace("-", "")).split()}
+    return next(((assunto, comandos) for assunto, comandos in ASSUNTOS
+                 if palavras & {re.sub(r"s$", "", palavra) for palavra in sem_enfeite(_PALAVRAS_DO_ASSUNTO[assunto]).split()}), None)
+
+
+# ---------- Opções do próprio Jarvis: iniciar com o Windows, cópia dos dados e relógio ----------
+INICIAR_JUNTO = re.compile(r"(?:(?:por favor|você|eu|quero|que|pode|jarvis|para de|parar de|não|se) )*(?P<verbo>(?:inici|abr|lig|comec|deslig|tir|desativ)\w*) (?:(?:você|sozinho|automaticamente|o|a|jarvis|de|mais|sempre|para|início|inicialização) )*(?:(?:junto )?(?:com|quando (?:eu )?(?:ligar|abrir|iniciar)) )(?:o )?(?:meu )?(?:windows|pc|computador)(?: (?:ligar|iniciar|por favor|jarvis|sozinho))*")
+COPIAR_DADOS = re.compile(r"(?:(?:por favor|você|eu|quero|que|pode|jarvis) )*(?:(?:faz|faça|fazer|cria|criar|salva|salvar|guarda|guardar) )(?:(?:uma?|o) )?(?:cópia|backup)(?: de segurança)?(?: (?:dos|de|do|das))?(?: (?:meus|minhas|seus|teus))?(?: (?:dados|coisas|jarvis|tudo|memórias))?(?: (?:do jarvis|por favor|agora))*")
+CONFERIR_RELOGIO = re.compile(r"(?:(?:por favor|você|pode|jarvis) )*(?:(?:confer|verific|olh|test)\w* (?:se )?)?(?:o |a )?(?:relógio|hora|horário)(?: (?:do|da|no|deste|desse) (?:meu )?(?:pc|computador|windows|relógio))?(?: (?:está|tá) (?:cert[oa]|errad[oa]|atrasad[oa]|adiantad[oa]))?")
+FALTA_PRO_ALARME = re.compile(r"(?:(?:jarvis|e|me|diz|fala) )*(?:quanto (?:tempo )?(?:falta|resta)|falta (?:muito|quanto))(?: (?:tempo|para|pra|pro|o|a|no|do|tocar|acabar|terminar|próximo))* (?P<tipo>alarme|despertador|timer|temporizador|lembrete)(?: (?:tocar|acabar|terminar|despertar))?")
+DADOS_PESSOAIS = ("tarefas.txt", "lembretes.json", "listas.json", "partidas.json", "memorias.json", "modos.json", "ajustes.json", "voz.json", "tratamento.txt", "cidade.txt", "pesquisas.json")
+relogio_errado = None  # segundos de diferença para a hora da internet, quando for muito
+
+
+def atalho_de_inicio():
+    return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup", "Jarvis.lnk")
+
+
+def inicia_junto():
+    return os.path.exists(atalho_de_inicio())
+
+
+def iniciar_junto(ligar):
+    """Cria ou tira o atalho do Jarvis na pasta de inicialização deste usuário. Não precisa de administrador."""
+    if not ligar:
+        if inicia_junto():
+            os.remove(atalho_de_inicio())
+        return True
+    programa = os.path.join(PASTA, "Jarvis.exe")
+    if not os.path.exists(programa):
+        return False
+    import win32com.client
+    atalho = win32com.client.Dispatch("WScript.Shell").CreateShortCut(atalho_de_inicio())
+    atalho.TargetPath, atalho.WorkingDirectory = programa, PASTA
+    atalho.Save()
+    return True
+
+
+def copiar_dados():
+    """Um zip com os dados do Jarvis, só neste computador. Senhas e acessos do Spotify e do e-mail ficam de fora."""
+    pasta = os.path.join(PASTA, "copias")
+    os.makedirs(pasta, exist_ok=True)
+    caminho = os.path.join(pasta, f"Jarvis {datetime.datetime.now():%Y-%m-%d %H-%M-%S}.zip")
+    with TRAVA, zipfile.ZipFile(caminho + ".novo", "w", zipfile.ZIP_DEFLATED) as pacote:
+        for nome in DADOS_PESSOAIS:
+            if os.path.exists(os.path.join(PASTA, nome)):
+                pacote.write(os.path.join(PASTA, nome), nome)
+    os.replace(caminho + ".novo", caminho)
+    return caminho
+
+
+def diferenca_do_relogio():
+    """Segundos que o relógio do PC está adiantado (ou atrasado, se negativo). None sem internet."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request("https://www.google.com", method="HEAD", headers={"Cache-Control": "no-cache"}), timeout=8) as resposta:
+            return time.time() - parsedate_to_datetime(resposta.headers["Date"]).timestamp()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def conferir_relogio():
+    """Roda ao abrir, em segundo plano: com a hora errada, alarmes e lembretes tocam na hora errada."""
+    global relogio_errado
+    diferenca = diferenca_do_relogio()
+    if diferenca is not None and abs(diferenca) > 120:
+        relogio_errado = diferenca
+
+
+def falar_do_relogio(diferenca):
+    quanto = dizer_duracao(round(abs(diferenca) / 60) * 60)
+    falar(f"Atenção: o relógio do PC está {quanto} {'adiantado' if diferenca > 0 else 'atrasado'}, e os alarmes vão tocar na hora errada. "
+          "Clique com o botão direito no relógio, abra Ajustar data e hora e aperte Sincronizar agora.")
+
+
+def comando_de_organizacao(comando):
+    """Ajuda por assunto e opções do próprio Jarvis. Devolve False se não for nada disso."""
+    comando = " ".join(comando.split()).strip(" .,!?")
+    if (achado := AJUDA_DE.fullmatch(comando)) and (certo := assunto_da_ajuda(achado["a"])):
+        print(certo[0].upper() + "\n  " + "\n  ".join(certo[1]))
+        falar(f"Estes são os comandos de {certo[0][:1].lower() + certo[0][1:]}. Por exemplo: {next((item for item in certo[1][1:] if '(' not in item), certo[1][0])}.")
+        return True
+    if achado := FALTA_PRO_ALARME.fullmatch(comando):
+        tipos = {"alarme": ("alarme",), "despertador": ("alarme",), "lembrete": ("lembrete", None)}.get(achado["tipo"], ("timer",))
+        proximo = min((item["quando"] for item in ler_lembretes() if item.get("tipo") in tipos and item["quando"] > time.time()), default=None)
+        if not proximo:
+            falar(f"Não tem nenhum {achado['tipo']} marcado.")
+        else:
+            falta = proximo - time.time()
+            falar(f"{'Falta' if falta < 120 or 3600 <= falta < 7200 else 'Faltam'} {dizer_duracao(falta if falta < 120 else falta // 60 * 60)}. Toca às {datetime.datetime.fromtimestamp(proximo):%H:%M}.")
+        return True
+    if achado := INICIAR_JUNTO.fullmatch(comando):
+        ligar = not re.match(r"deslig|tir|desativ", achado["verbo"]) and not re.search(r"\b(?:não|para de|parar de)\b", comando)
+        try:
+            if iniciar_junto(ligar):
+                falar("Certo. Vou abrir sozinho quando o PC ligar." if ligar else "Certo. Não abro mais sozinho com o PC.")
+            else:
+                falar("Não encontrei o Jarvis.exe na minha pasta.")
+        except Exception as erro:
+            print(f"Erro: {erro}")
+            falar("O Windows não deixou mudar isso.")
+        return True
+    if COPIAR_DADOS.fullmatch(comando):
+        try:
+            caminho = copiar_dados()
+            print(f"Cópia: {caminho}")
+            falar("Pronto. Guardei uma cópia dos seus dados na pasta copias, dentro da minha pasta.")
+        except OSError as erro:
+            print(f"Erro: {erro}")
+            falar("Não consegui guardar a cópia.")
+        return True
+    if CONFERIR_RELOGIO.fullmatch(comando) and re.search(r"\b(?:confer|verific|test|cert|errad|atrasad|adiantad)", comando):
+        diferenca = diferenca_do_relogio()
+        if diferenca is None:
+            falar("Não consegui ver a hora da internet.")
+        elif abs(diferenca) > 120:
+            falar_do_relogio(diferenca)
+        else:
+            falar("O relógio do PC está certo.")
+        return True
+    return False
 
 
 # O cartão no topo da tela: cabe só o principal; a lista inteira vai para a janela
@@ -4919,7 +5052,7 @@ def executar_um(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (mais_do_spotify(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -5352,12 +5485,20 @@ def titulo_escuro(janela):
 
 
 def abrir_menu(botao, itens):
-    """Menu escuro acima ou abaixo do botão. Cada item é (texto, ação); None vira uma linha."""
-    menu = tk.Menu(botao, tearoff=0, bg=PAINEL, fg=TEXTO, activebackground=BOLHA, activeforeground=TEXTO, bd=0,
-                   relief="flat", font=("Segoe UI", 10))
-    for item in itens:
-        menu.add_command(label=f"  {item[0]}  ", command=item[1]) if item else menu.add_separator()
-    botao.menu = menu
+    """Menu escuro acima ou abaixo do botão. Cada item é (texto, ação) ou (texto, ação, marcado); None vira uma linha.
+    Se a ação for uma lista de itens, abre outro menu ao lado."""
+    def montar(pai, itens):
+        menu = tk.Menu(pai, tearoff=0, bg=PAINEL, fg=TEXTO, activebackground=BOLHA, activeforeground=TEXTO, bd=0,
+                       relief="flat", font=("Segoe UI", 10))
+        for item in itens:
+            if not item:
+                menu.add_separator()
+            elif isinstance(item[1], tuple):
+                menu.add_cascade(label=f"  {item[0]}  ", menu=montar(menu, item[1]))
+            else:
+                menu.add_command(label=f"  {item[0]}{'   ✓' if item[2:] and item[2] else ''}  ", command=item[1])
+        return menu
+    menu = botao.menu = montar(botao, itens)
     menu.tk_popup(botao.winfo_rootx(), botao.winfo_rooty() + botao.winfo_height() + 4)
 
 
@@ -5786,6 +5927,9 @@ class Janela:
             if texto == "Ajuda":
                 musica = Botao(self.atalhos, "Música", lambda: abrir_menu(musica, self.opcoes_musica()))
                 musica.pack(side="left", padx=(0, 8))
+                ajuda = Botao(self.atalhos, texto, lambda: abrir_menu(ajuda, self.opcoes_ajuda()))
+                ajuda.pack(side="left", padx=(0, 8))
+                continue
             Botao(self.atalhos, texto, lambda comando=comando: self.pedir(comando)).pack(side="left", padx=(0, 8))
         self.faixa = tk.Frame(acoes, bg=FUNDO)
         self.ondas = tk.Canvas(self.faixa, width=34, height=28, bg=FUNDO, highlightthickness=0)
@@ -5820,22 +5964,43 @@ class Janela:
         self.raiz.bind("<Unmap>", self.minimizou)
 
     def opcoes(self):
-        """O que fica no menu Ajustes."""
-        return (("Voz do Jarvis", self.configurar_voz), ("Pesquisa inteligente", self.configurar), None,
-                ("Repetir a última fala", lambda: self.enviar("repete")),
-                ("Histórico de pesquisas", lambda: self.pedir("histórico")),
-                ("O que o Jarvis lembra de mim", lambda: self.pedir("minhas memórias")),
-                ("Meus modos", lambda: self.pedir("meus modos")), None,
-                ("Olhar a tela e achar o erro", lambda: self.pedir("olha a minha tela e diagnostica o erro")),
-                ("Ler meus e-mails", lambda: self.pedir("meus e-mails")),
-                ("Marcar todos os e-mails como lidos", lambda: self.pedir("marca todos os e-mails como lidos")))
+        """O que fica no menu Ajustes, por assunto."""
+        fazer = lambda *itens: tuple(item and (item[0], lambda pedido=item[1]: self.pedir(pedido)) for item in itens)
+        return (("Voz e jeito de falar", fazer(
+                    ("Voz do Marcelo", "coloca a voz do Marcelo"), ("Voz do Alistair", "coloca a voz do Alistair"), ("Voz do coroa da sinuca", "coloca a voz do coroa"), None,
+                    ("Mais eco", "mais eco"), ("Menos eco", "menos eco"), ("Sem eco", "tira o eco"), None,
+                    ("Falar mais devagar", "fala mais devagar"), ("Falar mais rápido", "fala mais rápido"), None,
+                    ("Jeito de amigo", "seja mais resenha"), ("Jeito formal", "fala mais formal"), ("Como ele me chama", "meus apelidos")) + (None, ("Mais opções de voz...", self.configurar_voz))),
+                ("Computador", fazer(
+                    ("Como está o PC", "como está o PC"), ("Testar a internet", "testa a internet"), ("Conferir o relógio", "confere o relógio"), ("Olhar a tela e achar o erro", "olha a minha tela e diagnostica o erro"), None,
+                    ("Tirar um print", "tira um print"), ("Mostrar a área de trabalho", "mostra a área de trabalho"), ("Bloquear o PC", "bloqueia o PC"), ("Esvaziar a lixeira", "esvazia a lixeira"))),
+                ("E-mail", fazer(("Ler os novos", "meus e-mails"), ("Ler o último", "lê o último e-mail"), ("Marcar todos como lidos", "marca todos os e-mails como lidos"))),
+                ("Minhas coisas", fazer(
+                    ("Tarefas", "minhas tarefas"), ("Alarmes e lembretes", "meus lembretes"), ("Lista de compras", "minha lista de compras"), ("Placar das partidas", "como está o placar"), ("Modos", "meus modos"), None,
+                    ("O que ele lembra de mim", "minhas memórias"), ("Histórico de pesquisas", "histórico"), ("Guardar uma cópia dos dados", "faz uma cópia dos meus dados"))), None,
+                ("Repetir a última fala", lambda: self.enviar("repete")), ("Pesquisa inteligente...", self.configurar),
+                ("Abrir junto com o Windows", lambda: self.pedir("não inicia mais junto com o windows" if inicia_junto() else "inicia junto com o windows"), inicia_junto()))
+
+    def opcoes_ajuda(self):
+        """Todos os comandos, por assunto. Clicar executa; o que falta completar vai para o campo de texto."""
+        def usar(comando):
+            if comando == "qualquer pergunta":
+                self.comecar_pedido("")
+            elif "(" in comando:
+                self.comecar_pedido(comando.split("(")[0])
+            else:
+                self.pedir(comando)
+        return tuple((assunto, tuple((comando, lambda comando=comando: usar(comando)) for comando in comandos)) for assunto, comandos in ASSUNTOS) + (None, ("Ver tudo", lambda: self.pedir("ajuda")))
 
     def opcoes_musica(self):
         return (("Escolher uma música...", self.escolher_musica), None,
                 *((texto, lambda comando=comando: self.pedir(comando)) for texto, comando in self.MUSICA))
 
     def escolher_musica(self):
-        self.escrito.set("toca ")
+        self.comecar_pedido("toca ")
+
+    def comecar_pedido(self, texto):
+        self.escrito.set(texto)
         self.entrada.focus_set()
         self.entrada.icursor("end")
 
@@ -6482,6 +6647,7 @@ def trabalhar(janela):
             microfone = None
             falar("Sem microfone. Digite os comandos.")
         mostrar_barra("fim")
+        threading.Thread(target=conferir_relogio, daemon=True).start()
 
         ativo, conversando, ate, anterior = True, False, 0, ""
 
@@ -6498,7 +6664,11 @@ def trabalhar(janela):
                 locutor.nova_vez()
             avisar_lembretes()
             tocar_alarme()
-            global acordou
+            global acordou, relogio_errado
+            if relogio_errado is not None:
+                falar_do_relogio(relogio_errado)
+                relogio_errado = None
+                mostrar_barra("fim")
             if acordou:
                 acordou = False
                 if ler_ajustes().get("bom_dia", True) and ultimo_bom_dia != datetime.date.today():
