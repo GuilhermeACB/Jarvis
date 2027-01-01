@@ -435,11 +435,28 @@ class Som:
 som = Som()
 
 
+def microfone_padrao():
+    """Nome do microfone que o Windows está usando agora, ou None se não houver ou não der para saber."""
+    try:
+        numero, opcoes = ctypes.c_uint32(0xFFFFFFFF), ctypes.c_uint32()
+        winmm = ctypes.windll.winmm
+        # 0x2015 = pergunta qual é o aparelho preferido; 0xFFFFFFFF = o padrão do Windows
+        if winmm.waveInMessage(ctypes.c_void_p(0xFFFFFFFF), 0x2015, ctypes.byref(numero), ctypes.byref(opcoes)):
+            return None
+        dados = ctypes.create_string_buffer(80)  # WAVEINCAPSW: o nome começa no byte 8 e tem 32 letras
+        if numero.value == 0xFFFFFFFF or winmm.waveInGetDevCapsW(ctypes.c_void_p(numero.value), dados, 80):
+            return None
+        return dados.raw[8:72].decode("utf-16-le", "ignore").split("\0")[0] or None
+    except (AttributeError, OSError):
+        return None
+
+
 class Escuta:
     """Grava o microfone sem parar, para nada se perder enquanto a frase anterior é reconhecida.
     Com "gravar" devolvendo False (microfone desligado ou Jarvis falando), o som é jogado fora."""
     GUARDAR = 12    # segundos, no máximo, esperando para serem ouvidos
     COMECO = 0.5    # segundos devolvidos quando a escuta recomeça, para não cortar a primeira sílaba
+    MUDO = 4        # segundos sem chegar som nenhum, nem silêncio: o aparelho foi desconectado
 
     def __init__(self, microfone, gravar):
         self.original, self.gravar = microfone.stream, gravar
@@ -449,12 +466,16 @@ class Escuta:
         self.lidos = collections.deque(maxlen=int(self.COMECO * por_segundo))
         self.niveis = collections.deque(maxlen=int(8 * por_segundo))  # volume dos últimos 8 segundos
         self.aviso, self.aberta, self.erro, self.ceder = threading.Condition(), True, None, None
+        self.aparelho, self.conferido = microfone_padrao(), time.monotonic()
         self.tarefa = threading.Thread(target=self.capturar, daemon=True)
         self.tarefa.start()
 
     def capturar(self):
         try:
             while self.aberta:
+                self.esperar_som()
+                if not self.aberta:
+                    break
                 som = self.original.read(self.bloco)
                 with self.aviso:
                     if self.gravar():
@@ -469,13 +490,35 @@ class Escuta:
                 self.erro = erro
                 self.aviso.notify_all()
 
+    def esperar_som(self):
+        """Só lê quando já há som: se o fone desconecta, a leitura direta fica presa para sempre, sem dar erro."""
+        desde = time.monotonic()
+        while self.aberta:
+            prontos = self.original.pyaudio_stream.get_read_available()
+            if prontos < 0:
+                raise OSError("o microfone foi desconectado")
+            if prontos >= self.bloco:
+                return
+            if time.monotonic() - desde > self.MUDO:
+                raise OSError("o microfone parou de mandar som")
+            time.sleep(0.01)
+
+    def caiu(self):
+        """O microfone parou, ou o Windows passou a usar outro?"""
+        if self.erro:
+            return True
+        if time.monotonic() - self.conferido < 3:
+            return False
+        self.conferido, atual = time.monotonic(), microfone_padrao()
+        return bool(atual and atual != self.aparelho)
+
     def read(self, tamanho):
         with self.aviso:
             while not self.fila:
                 if self.ceder and self.ceder():
                     raise sr.WaitTimeoutError("há resposta pronta")
                 if self.erro:
-                    raise OSError("o microfone parou de responder")
+                    raise sr.WaitTimeoutError("o microfone parou de responder")  # quem chamou religa: ver caiu()
                 self.aviso.wait(0.1)
                 if not self.gravar():
                     raise sr.WaitTimeoutError("microfone desligado")
@@ -519,6 +562,24 @@ class Escuta:
         self.aberta = False
         self.tarefa.join(2)
         self.original.close()
+
+
+def abrir_microfone(reconhecedor, gravar):
+    """Liga o microfone padrão do Windows. Dá OSError se não houver nenhum."""
+    microfone = sr.Microphone()
+    microfone.__enter__()
+    if not microfone.stream:  # a biblioteca não avisa quando não consegue abrir
+        raise OSError("não consegui abrir o microfone")
+    preparar_escuta(reconhecedor, microfone, gravar)
+    return microfone
+
+
+def fechar_microfone(microfone):
+    """Fecha sem reclamar: um aparelho desconectado costuma dar erro ao fechar."""
+    try:
+        microfone.__exit__(None, None, None)
+    except Exception:
+        pass
 
 
 def preparar_escuta(reconhecedor, microfone, gravar):
@@ -7143,22 +7204,38 @@ def trabalhar(janela):
     microfone = None
     try:
         reconhecedor = sr.Recognizer()
+        gravar = lambda: janela.ouvindo and not (locutor and locutor.estado in ("falando", "pausada")) and not alarme_soando
         try:
-            microfone = sr.Microphone()
-            microfone.__enter__()
             status("Ajustando o microfone, fique em silêncio...")
-            preparar_escuta(reconhecedor, microfone,
-                            lambda: janela.ouvindo and not (locutor and locutor.estado in ("falando", "pausada")) and not alarme_soando)
+            microfone = abrir_microfone(reconhecedor, gravar)
             reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
             falar(saudacao())
             print('(Diga "Jarvis" seguido do comando.)')
-        except (OSError, AttributeError):
+        except (OSError, AttributeError, AssertionError, sr.WaitTimeoutError):
+            if microfone:
+                fechar_microfone(microfone)
             microfone = None
             falar("Sem microfone. Digite os comandos.")
         mostrar_barra("fim")
         threading.Thread(target=conferir_relogio, daemon=True).start()
 
         ativo, conversando, ate, anterior = True, False, 0, ""
+        tentar_em = time.monotonic() + 3  # sem microfone, quando procurar um de novo
+
+        def religar():
+            """O fone desconectou, voltou ou foi trocado: passa a ouvir o microfone que o Windows usa agora."""
+            nonlocal microfone, tentar_em
+            if microfone:
+                fechar_microfone(microfone)
+                microfone = None
+                print("(O microfone mudou ou desconectou. Religando...)")
+            if locutor:
+                locutor.soltar_audio()
+            try:
+                microfone = abrir_microfone(reconhecedor, gravar)
+                print("(Microfone ligado. Pode falar.)")
+            except (OSError, AttributeError, AssertionError):
+                tentar_em = time.monotonic() + 3
 
         def seguir():
             """Acabou de responder: continua ouvindo por um tempo, sem precisar do nome."""
@@ -7169,6 +7246,8 @@ def trabalhar(janela):
             mostrar_barra("continuar")
 
         while ativo:
+            if microfone.stream.caiu() if microfone else time.monotonic() >= tentar_em:
+                religar()
             if locutor:
                 locutor.nova_vez()
             avisar_lembretes()
@@ -7198,7 +7277,8 @@ def trabalhar(janela):
                         tecla_chamou.clear()
                         falar("O microfone está desligado.")
                         mostrar_barra("fim")
-                    status(pesquisador.etapa or "Microfone desligado. Digite um comando.")
+                    status(pesquisador.etapa or ("Sem microfone. Digite um comando." if janela.ouvindo else
+                                                 "Microfone desligado. Digite um comando."))
                     time.sleep(0.2)
                     continue
                 na_conversa = conversando and not pesquisador.etapa and time.time() < ate
@@ -7302,7 +7382,7 @@ def trabalhar(janela):
     finally:
         som.devolver()
         if microfone:
-            microfone.__exit__(None, None, None)
+            fechar_microfone(microfone)
 
 
 def console(mostrar):

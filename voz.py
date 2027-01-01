@@ -875,6 +875,16 @@ class Locutor:
         finally:
             fila.put(None)
 
+    def soltar_audio(self):
+        """O fone ou o microfone mudou: a lista de aparelhos só é refeita quando ninguém mais usa a antiga."""
+        if self.uma_por_vez.acquire(timeout=3):
+            try:
+                if self.audio:
+                    self.audio.terminate()
+            finally:
+                self.audio = None
+                self.uma_por_vez.release()
+
     def abrir_saida(self):
         import pyaudio
         self.audio = self.audio or pyaudio.PyAudio()
