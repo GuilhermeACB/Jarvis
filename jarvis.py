@@ -78,17 +78,123 @@ ARQUIVO_TRATAMENTO = os.path.join(PASTA, "tratamento.txt")  # como o usuário qu
 def ler_tratamento():
     try:
         with open(ARQUIVO_TRATAMENTO, encoding="utf-8-sig") as arquivo:
-            return arquivo.read().strip()[:40] or "senhor"
+            return arquivo.read().strip()[:40] or "parceiro"
     except (OSError, UnicodeDecodeError):
-        return "senhor"
+        return "parceiro"
+
+
+def ler_jeito():
+    """"amigo", o de sempre, ou "formal", se o usuário pedir."""
+    try:
+        with open(os.path.join(PASTA, "ajustes.json"), encoding="utf-8") as arquivo:
+            return json.load(arquivo).get("jeito", "amigo")
+    except (OSError, ValueError, AttributeError):
+        return "amigo"
 
 
 tratamento = ler_tratamento()
+ajuste_do_jeito = ler_jeito()
 
 
 def com_tratamento(frase):
     """Troca o "senhor" das frases do próprio Jarvis pelo jeito que o usuário escolheu."""
     return re.sub(r"\b[Ss]enhor\b", lambda achado: tratamento[:1].upper() + tratamento[1:] if achado[0][0] == "S" else tratamento, frase)
+
+
+# ---------- Jeito de amigo ----------
+# As falas do código são neutras; aqui elas ganham o jeito de falar. "{t}" é como o usuário quer ser chamado.
+AMIGO = {
+    "Bom dia. Estou à sua disposição.": ("Bom dia, {t}! Bora?", "Fala, {t}! Bom dia. Tô na área.", "E aí, {t}, bom dia! Qual é a boa?"),
+    "Boa tarde. Estou à sua disposição.": ("Fala, {t}! Boa tarde. Tô na área.", "E aí, {t}, beleza? Qual é a boa?", "Opa, {t}! Cheguei."),
+    "Boa noite. Estou à sua disposição.": ("Fala, {t}! Boa noite. Tô na área.", "E aí, {t}, beleza? Qual é a boa de hoje?", "Opa, {t}! Cheguei. Bora?"),
+    "Sim, senhor?": ("Fala, {t}!", "Opa, diz aí.", "Tô ouvindo, manda.", "Fala comigo."),
+    "Às ordens, senhor.": ("Tamo junto, {t}!", "É nóis!", "Que isso, precisando é só gritar.", "Valeu, {t}!"),
+    "Certo.": ("Fechou.", "Beleza.", "Tá na mão.", "Suave."),
+    "Anotado, senhor.": ("Anotado, {t}!", "Tá na lista.", "Fechou, anotei aqui."),
+    "Ainda não sei fazer isso.": ("Pô, essa eu ainda não sei fazer.", "Ih, {t}, isso aí eu ainda não aprendi."),
+    "Até logo, senhor.": ("Falou, {t}! Até mais.", "Valeu, {t}! Tamo junto.", "Fui! Qualquer coisa me abre de novo."),
+    "Qual música, senhor?": ("Qual música, {t}?", "Bora! Qual som?", "Qual vai ser a música?"),
+    "Qual playlist, senhor?": ("Qual playlist, {t}?", "Bora! Qual playlist?"),
+    "Estes são alguns comandos, senhor.": ("Saca só o que eu sei fazer.", "Olha aí o que dá pra pedir."),
+    "Para que horas?": ("Pra que horas?", "Beleza, que horas?"),
+    "Alarme desligado.": ("Alarme desligado. Bora levantar!", "Pronto, desliguei."),
+    "Volume ajustado.": ("Volume ajustado.", "Aí, mexi no volume."),
+    "Nenhum e-mail novo.": ("Nada de e-mail novo.", "Caixa limpa, nenhum e-mail novo."),
+    "Sua lista está vazia.": ("Sua lista tá vazia. Tá de boa!", "Nada na lista, {t}."),
+    "Você não tem lembretes.": ("Não tem nenhum lembrete marcado.", "Nada marcado, {t}."),
+    "Não encontrei essa tarefa.": ("Pô, não achei essa tarefa.",),
+    "Pesquisa interrompida.": ("Beleza, parei a pesquisa.",),
+    "Nenhuma pesquisa em andamento.": ("Não tô pesquisando nada agora.",),
+    "Assunto encerrado. Podemos começar de novo.": ("Fechou, bora pra outra.", "Beleza, esquece isso. Manda a próxima."),
+    "Conversa encerrada. Quando precisar, é só me chamar.": ("Fechou, {t}! Precisando, é só me chamar.", "Valeu! Tô por aqui, é só chamar."),
+    "Voz definida. Estou à sua disposição.": ("Voz nova! Curtiu?",),
+    "Ficarei em silêncio, apenas por escrito.": ("Beleza, fico quieto e só escrevo.",),
+    "Voz ativada. É bom poder falar novamente.": ("Voltei a falar! Tava com saudade.",),
+    "Assim está melhor?": ("E aí, ficou melhor assim?",),
+    "Não encontrei essa música.": ("Pô, não achei essa música.",),
+    "Não encontrei essa playlist.": ("Pô, não achei essa playlist.",),
+    "Não encontrei essa playlist na sua conta.": ("Não achei essa playlist na sua conta, {t}.",),
+    "Não encontrei esse e-mail.": ("Pô, não achei esse e-mail.",),
+    "Não encontrei essa cidade.": ("Não achei essa cidade, {t}.",),
+    "A música já está tocando.": ("Ué, já tá tocando!",),
+    "A música já está pausada.": ("Já tá pausada, {t}.",),
+    "Não há música tocando no Spotify.": ("Não tem nada tocando no Spotify.",),
+    "Não vi nenhuma música tocando no Spotify.": ("Não vi nada tocando no Spotify, {t}.",),
+    "Abra o Spotify neste computador e peça de novo.": ("Abre o Spotify aí no PC e pede de novo.",),
+    "Não consegui tocar no Spotify.": ("Ih, o Spotify não quis tocar.",),
+    "Olhando a sua tela.": ("Deixa eu dar uma olhada na tua tela.", "Peraí, tô olhando a tua tela."),
+    "Posso olhar a sua tela?": ("Posso dar uma olhada na tua tela?",),
+    "Certo, não vou olhar.": ("Tranquilo, não vou olhar.",),
+    "Certo, deixei aberto.": ("Beleza, deixei aberto.",),
+    "Certo, não apaguei nada.": ("Tranquilo, não apaguei nada.",),
+    "Certo, deixei como estava.": ("Beleza, deixei como tava.",),
+    "Não tenho isso guardado.": ("Isso eu não tenho guardado, {t}.",),
+    "Não tenho nada guardado sobre você.": ("Não tenho nada guardado sobre você ainda.",),
+    "Não entendi o que guardar. Diga em uma frase curta.": ("Não peguei o que é pra guardar. Fala numa frase curta.",),
+    "Isso eu prefiro não guardar. Senhas, documentos e dados de banco não devem ficar comigo.":
+        ("Isso aí é melhor eu não guardar, {t}. Senha, documento e dado de banco, deixa fora daqui.",),
+    "O microfone está desligado.": ("O microfone tá desligado, {t}.",),
+    "Ainda não disse nada para repetir.": ("Ainda não falei nada pra repetir.",),
+    "Bloqueando a tela.": ("Tela bloqueada, já volta!", "Bloqueando a tela."),
+    "Desligando. Até logo.": ("Desligando. Falou, {t}!",),
+    "Reiniciando. Até já.": ("Reiniciando. Já volto!",),
+    "Suspendendo. Até logo.": ("Botando o PC pra dormir. Até mais!",),
+}
+# Falas com nome, hora ou número no meio: só muda o começo ou o fim, nunca o dado
+AMIGO_COMECO = tuple((re.compile(padrao), jeitos) for padrao, jeitos in (
+    (r"^Certo[.,] (?=\S)", ("Fechou! ", "Beleza! ", "Tá na mão! ")),
+    (r"^Pronto[.,] (?=\S)", ("Prontinho! ", "Feito! ", "Tá na mão! ")),
+    (r"^Abrindo (?=\S)", ("Abrindo ", "Bora! Abrindo ", "É pra já! Abrindo ")),
+    (r"^Fechando (?=\S)", ("Fechando ", "Beleza, fechando ")),
+    (r"^Ligando o modo (?=\S)", ("Bora! Ligando o modo ", "Aí sim! Modo ")),
+    (r"^Tocando (?=\S)", ("Solta o som! Tocando ", "Tocando ", "Boa! Tocando ")),
+    (r"^Não encontrei (?=\S)", ("Não achei ", "Pô, não achei ")),
+    (r"^Não consegui (?=\S)", ("Ih, não consegui ", "Pô, não consegui ")),
+    (r"^Falta configurar (?=\S)", ("Ó, falta configurar ",)),
+    (r"^Vou lembrar: ", ("Fechou, vou lembrar: ", "Guardei aqui: ")),
+    (r"^Salvei nas suas curtidas: ", ("Boa! Salvei nas suas curtidas: ", "Essa é braba! Salvei nas suas curtidas: ")),
+    (r"^Concluída: ", ("Boa, menos uma! Concluída: ", "Aí sim! Concluída: ")),
+    (r"^Como quiser, ", ("Fechou, ", "Beleza, ")),
+    (r"^Você tem (?=\S)", ("Ó, você tem ", "Você tem ")),
+    (r"^Posso (?=\S)", ("Posso ", "Ó, posso "))))
+# Com estas palavras a fala é séria: sem gracinha no meio
+AMIGO_SERIO = re.compile(r"à força|apagar|Atenção")
+
+
+def jeito_de_amigo():
+    return ajuste_do_jeito != "formal"
+
+
+def no_jeito(texto):
+    """Passa uma fala do próprio Jarvis para o jeito de amigo."""
+    if texto in AMIGO:
+        return random.choice(AMIGO[texto]).format(t=tratamento)
+    if AMIGO_SERIO.search(texto):
+        return texto
+    for padrao, jeitos in AMIGO_COMECO:
+        if padrao.match(texto):
+            return padrao.sub(lambda _: random.choice(jeitos), texto, count=1)
+    return texto
 
 
 # Estas frases não mudam: são geradas uma vez e guardadas, para responder na hora.
@@ -100,7 +206,8 @@ FRASES_FIXAS = frozenset((
     "Não encontrei essa tarefa.", "Pesquisa interrompida.", "Assunto encerrado. Podemos começar de novo.",
     "Conversa encerrada. Quando precisar, é só me chamar.", *SAUDACOES.values(),
     *(frase for lista in VARIACOES.values() for frase in lista)))
-locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS | {com_tratamento(frase) for frase in FRASES_FIXAS}) if servico_de_voz else None
+locutor = servico_de_voz.Locutor(lambda texto: print(texto), FRASES_FIXAS | {com_tratamento(frase) for frase in FRASES_FIXAS}
+                                   | {frase.format(t=tratamento) for jeitos in AMIGO.values() for frase in jeitos}) if servico_de_voz else None
 
 
 def saudacao():
@@ -121,10 +228,15 @@ def mostrar_barra(estado, dados=None):
     """Mostra algo na barra do topo da tela. A janela troca esta função ao abrir."""
 
 
-def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False):
-    """Mostra o texto na hora e fala ao mesmo tempo."""
-    texto = variar(texto)
-    if texto in FRASES_FIXAS:  # só nas frases dele: e-mails e notícias ficam como foram escritos
+def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False, de_fora=False):
+    """Mostra o texto na hora e fala ao mesmo tempo. "de_fora": e-mail ou notícia, que fica como foi escrito."""
+    if de_fora:
+        pass
+    elif jeito_de_amigo():
+        texto = no_jeito(texto)
+    else:
+        texto = variar(texto)
+    if not jeito_de_amigo() and texto in FRASES_FIXAS:  # só nas frases dele: e-mails e notícias ficam como foram escritos
         texto = com_tratamento(texto)
     if escrever:
         print(f"JARVIS: {texto}")
@@ -766,11 +878,11 @@ def ler_email_inteiro(caixa, item):
         return
     corrido = " ".join(linha if re.search(r"[.!?:;,]$", linha) else linha + "." for linha in texto.splitlines())
     if len(corrido) <= 900:
-        falar(corrido, pessoal=True)
+        falar(corrido, pessoal=True, de_fora=True)
         return
     print(texto[:6000])
     corte = max(corrido.rfind(fim, 300, 800) for fim in (". ", "! ", "? "))
-    falar(corrido[:corte + 1 if corte > 0 else 800], escrever=False, pessoal=True)
+    falar(corrido[:corte + 1 if corte > 0 else 800], escrever=False, pessoal=True, de_fora=True)
     falar("O e-mail continua. O texto está na janela.")
 
 
@@ -1581,7 +1693,7 @@ def dar_bom_dia():
             falar("Hoje você tem: " + "; ".join(f"às {datetime.datetime.fromtimestamp(item['quando']):%H:%M}, {item['texto']}" for item in hoje[:3]) + ".", pessoal=True)
 
     feira = "-feira" if agora.weekday() < 5 else ""
-    partes = [lambda: falar(com_tratamento(f"{'Bom dia' if agora.hour < 12 else 'Boa tarde' if agora.hour < 18 else 'Boa noite'}, senhor. São {agora:%H:%M} de {SEMANA[agora.weekday()]}{feira}."))]
+    partes = [lambda: falar(com_tratamento(f"{'Fala, senhor! ' if jeito_de_amigo() else ''}{'Bom dia' if agora.hour < 12 else 'Boa tarde' if agora.hour < 18 else 'Boa noite'}{'!' if jeito_de_amigo() else ', senhor.'} São {agora:%H:%M} de {SEMANA[agora.weekday()]}{feira}."))]
     if minha_cidade():
         partes.append(lambda: falar_clima("clima"))
     if ler_tarefas():
@@ -1865,7 +1977,7 @@ def mudar_volume(comando):
 
 
 AJUDA = ("qualquer pergunta: eu pesquiso e respondo", "com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome", "depois da resposta, continue falando sem dizer meu nome", "parar a pesquisa  ·  histórico de pesquisas",
-         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  nova conversa  ·  encerrar conversa",
+         "repete  ·  fala mais devagar  ·  configurar voz", "me chama de (nome)  ·  fala mais formal  ·  nova conversa  ·  encerrar conversa",
          "que horas são  ·  previsão do tempo  ·  notícias", "toca (música)  ·  coloca a playlist (nome)  ·  pausa  ·  volta a tocar",
          "volume 40  ·  aumenta o volume  ·  mudo", "anota (tarefa)  ·  minhas tarefas  ·  concluir tarefa 1",
          "me lembra de (algo) às 15 horas", "despertador para as 7  ·  muda o alarme para as 8", "me acorda às 7 de segunda a sexta  ·  mais 5 minutos",
@@ -1907,7 +2019,7 @@ def falar_noticias(comando):
         return
     for i, noticia in enumerate(noticias):
         mostrar_barra("noticias", {"lista": noticias, "atual": i})
-        falar(noticia["titulo"], na_barra=False)
+        falar(noticia["titulo"], na_barra=False, de_fora=True)
     if pesquisador:  # para dar para perguntar "fala mais sobre a segunda"
         lista = "\n".join(f"{i}. {noticia['titulo']}" for i, noticia in enumerate(noticias, 1))
         pesquisador.sessao = (pesquisador.sessao + [{"quando": time.time(), "pergunta": comando, "texto": lista}])[-4:]
@@ -2120,7 +2232,7 @@ class Pesquisador:
         comeco, entregue, erro = time.time(), False, None
         try:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
-                                          "tratamento": tratamento, "memorias": memorias_para(pergunta, contexto),
+                                          "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": memorias_para(pergunta, contexto),
                                           "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -2256,6 +2368,15 @@ OUTRO_PEDIDO = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|pl
                 r"anot\w+|tarefas?|lembr\w+|alarmes?|timer|temporizador)\b")
 CHAMAR = r"\bme (?:cham(?:e|a|ar)|trat(?:e|a|ar)) (?:só |apenas )?(?:de|por|como) (?!volta\b|novo\b)(.+)"
 NAO_CHAMAR = r"\b(?:não (?:\w+ ){0,3}?|par[ae]r? de )me (?:cham|trat)\w+ (?:mais )?(?:de|por|como|assim)\b"
+_JEITO_ANTES = (r"(?:(?:jarvis|cara|mano|pô|então|olha|por favor)[, ]+)*(?:(?:eu )?(?:quero|queria|gostaria|prefiro)(?: que)? )?(?:você |vc )?(?:pode |podia |poderia |tem que |precisa )?"
+                r"(?:fal[ae]r?|sej[ae]|ser|fosse|falasse|fi[cq]\w+|aj[ae]|agir|convers[ae]r?|volt[ae]r?(?: a (?:ser|falar|conversar))?) (?:comigo )?(?:(?:mais|bem|um pouco|como|igual|tipo|de|do|no|na|um|uma|o|a|meu|minha|jeito|modo|forma|maneira) )*")
+_JEITO_DEPOIS = r"(?:(?: e|,)? (?:mais |bem )?(?:comigo|agora|por favor|jarvis|tá|viu|beleza|de novo|normal|{0}))*"
+_AMIGAVEL = r"(?:amigo|amigável|amigão|parceiro|resenha|zoeira|descontraíd[oa]|de boa|maneir[oa]|informal|gente (?:fina|boa)|relaxad[oa]|divertid[oa]|menos (?:formal|sec[oa]|séri[oa]|mordomo))"
+_FORMAL = r"(?:formal|mordomo|séri[oa]|educad[oa]|menos (?:gírias?|resenha|informal|zoeira))"
+JEITO_AMIGO = re.compile(_JEITO_ANTES + _AMIGAVEL + _JEITO_DEPOIS.format(_AMIGAVEL) +
+                         r"|(?:par[ae]r? de|não) (?:ser|seja|fal\w+) (?:tão |muito |como |igual |um )*(?:formal|sec[oa]|séri[oa]|mordomo)(?: comigo)?"
+                         r"|você (?:é|está|tá|anda) (?:muito|tão) (?:formal|sec[oa]|séri[oa]|senhor|mordomo)(?: comigo)?")
+JEITO_FORMAL = re.compile(_JEITO_ANTES + _FORMAL + _JEITO_DEPOIS.format(_FORMAL) + r"|(?:par[ae]r? de|não) (?:fal\w+|us\w+) (?:com |em )?(?:tantas? )?gírias?")
 SOBRA = (r"(?:[, ]+(?:agora|a partir de (?:agora|hoje)|de agora em diante|daqui (?:pra|para) (?:frente|a frente)|(?:é )?só isso|"
          r"por favor|jarvis|tá(?: bom)?|ok|viu|beleza|sempre|hoje|entendeu|certo))+$")
 NOVA_CONVERSA = (r"\b(?:nov[oa]|outr[oa]) (?:ciclo(?: de conversas?)?|conversa|assunto)\b|"
@@ -2291,16 +2412,26 @@ def encerrar_conversa():
 def comando_de_conversa(comando):
     """Como chamar o usuário e quando largar o assunto. Fica aqui, e não na IA, que esquece e volta ao tema anterior."""
     global tratamento
+    amigavel = JEITO_AMIGO.fullmatch(comando.strip(" .,!?"))
+    if amigavel or JEITO_FORMAL.fullmatch(comando.strip(" .,!?")):
+        global ajuste_do_jeito
+        ajuste_do_jeito = "amigo" if amigavel else "formal"
+        salvar_ajuste("jeito", ajuste_do_jeito)
+        falar(f"Demorou, {tratamento}! Agora é só na resenha." if amigavel else "Certo. Passo a falar de modo mais formal.")
+        return True
     if re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando):
         return False
     esquecer = re.search(ESQUECER, comando) and not comando.startswith("não ")
     if pesquisador and (esquecer or re.search(NOVA_CONVERSA, comando)):
         pesquisador.esquecer()
     achado = re.search(CHAMAR, comando)
-    if re.search(NAO_CHAMAR, comando):
-        novo = "senhor"
+    if re.search(NAO_CHAMAR, comando) and not (achado and not comando[:achado.start()].strip().endswith(("não", "mais", "você", "que", "de", "precisa", "quero"))):
+        recusado = re.search(r"\bme (?:cham|trat)\w+ (?:mais )?(?:de|por|como) (.+)", comando)
+        recusado = re.sub(SOBRA, "", recusado[1]).strip(" .,!?") if recusado else tratamento
+        # "não me chama de senhor" não pode virar "senhor"
+        novo = tratamento if sem_enfeite(recusado) != sem_enfeite(tratamento) else "parceiro" if sem_enfeite(recusado) != "parceiro" else "chefe"
     elif achado:
-        novo = re.sub(SOBRA, "", achado[1]).strip(" .,!?")
+        novo = re.sub(SOBRA, "", re.split(r",? (?:e )?não (?:de|mais|me)\b", achado[1])[0]).strip(" .,!?")
         if not novo or len(novo.split()) > 4 or len(novo) > 40:
             return False
     elif re.search(NOVA_CONVERSA, comando) or (esquecer and len(comando.split()) <= 6):
@@ -2488,7 +2619,7 @@ CORTESIA = (r"^(?:(?:por favor|você|pode|poderia|consegue|eu|quero|queria|que|m
             r"disse|(?:es)?tou|tô|ei) )*")
 LER_EMAIL = re.compile(CORTESIA + r"(?:l[êe]r?|leia|abr\w+|mostr\w+|fal(?:a|ar|e)|(?:me )?(?:diz|diga|conta)|o que (?:diz|fala|tem|está escrito|tá escrito)|(?=(?:o|a) (?:do|da|de|primeir|segund|terceir)))\b"
                        r"(?: (?:pra|para) mim)? ?(?:(?:no|na|n?ess[ae]) )?(?P<qual>.+)")
-MARCAR_LIDO = re.compile(CORTESIA + r"(?:marc|coloc|bot|deix|põe)\w* ?(?P<qual>.*?) ?(?:como|de) (?:já )?lid[oa]s?(?P<resto>(?: (?:por favor|agora|aí|jarvis|(?:pra|para) mim|(?:(?:n?[oa]s?|do|meus?) )*(?:e-?mails?|gmail)))*)")
+MARCAR_LIDO = re.compile(CORTESIA + r"(?:marc|marqu|coloc|coloqu|bot|deix|põe)\w* ?(?P<qual>.*?) ?(?:como|de) (?:já )?lid[oa]s?(?P<resto>(?: (?:por favor|agora|aí|jarvis|(?:pra|para) mim|(?:(?:n?[oa]s?|do|meus?) )*(?:e-?mails?|gmail)))*)")
 FECHAR = re.compile(CORTESIA + r"(?P<acao>fech(?:a|ar|e|ou)|minimiz(?:a|ar|e)) (?P<nome>.+)")
 # Estes verbos servem para outras coisas: só valem com o nome de um programa
 ENCERRAR_PROGRAMA = re.compile(CORTESIA + r"(?:encerr\w+|finaliz\w+|termin\w+|mat(?:a|ar|e)|tir(?:a|ar|e)|deslig\w+|sa(?:i|ir|ia)(?= d[oae]\b)) (?P<nome>.+)")
@@ -3143,7 +3274,7 @@ def ligar_modo(modo):
 
 def perguntar_do_modo(nome):
     global montando_modo
-    falar(f"O que o modo {nome} deve abrir, senhor?")
+    falar(f"Bora montar! O que o modo {nome} abre?" if jeito_de_amigo() else com_tratamento(f"O que o modo {nome} deve abrir, senhor?"))
     montando_modo = nome, time.time() + 60  # conta a partir do fim da fala
 
 
