@@ -2768,7 +2768,7 @@ ASSUNTOS = (
     ("Música", ("toca (música)", "dá play", "dá play em (música)", "coloca uma música do seu gosto", "coloca a playlist (nome)", "toca músicas do (artista)", "toca o álbum (nome)", "coloca (música) na fila", "que música é essa", "curte essa música",
                 "toca minhas curtidas", "pausa", "volta a tocar", "próxima música", "música anterior")),
     ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "entra na call do (nome)", "sai da call",
-                             "nova aba", "fecha a aba", "tela cheia", "fica em tela cheia", "sai da tela cheia", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
+                             "nova aba", "fecha a aba", "tela cheia", "fica em tela cheia", "sai da tela cheia", "vai para o outro monitor", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
     ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
     ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
                              "me lembra de (algo) a cada hora", "meus lembretes")),
@@ -5522,6 +5522,8 @@ TELA_DELE = re.compile(r"(?:(?:por favor|pode|eu|quero|queria|que|agora|aí|jarv
                        r"(?P<dele>(?:(?:coloc|bot|põe|deix|abr)\w* )?" + _ELE + r" (?:fi\w+ |vá |vai |entr\w+ )?(?:sempre )?(?:em |na |pra |para )?(?:a )?tela (?:cheia|inteira|toda)|(?:fi(?:ca|car|que)|se coloca|vai|vá|entra|entre|abre)(?: sempre)? (?:em |na |pra |para )(?:a )?tela (?:cheia|inteira)|maximiz\w+ (?:o jarvis|a sua janela|sua janela|você))"
                        r"|(?P<sem>(?:(?:coloc|bot|põe|deix)\w* (?:em |na )?)?tela (?:cheia|inteira))"
                        r"|(?P<sai>(?:sai\w*|tir\w*)(?: " + _ELE + r")? (?:da |a |de )?tela (?:cheia|inteira)))" + _JA)
+OUTRO_MONITOR = re.compile(r"(?:(?:por favor|pode|eu|quero|queria|que|agora|aí|jarvis|então|cara) )*(?:" + _ELE + r" )?(?:(?:se )?(?:vai|vá|ir|mud\w+|pass\w+|troc\w+|fi(?:ca|car|que)|aparec\w+|abr\w+|coloc\w+|bot\w+|põe|jog\w+|lev\w+) )"
+                           r"(?:se )?(?:" + _ELE + r" )?(?:de monitor|(?:em tela cheia )?(?:no|na|pro|pra|para o|para a|pra o) (?:meu |minha )?(?:(?:outr[oa]|segund[oa]) (?:monitor|tela)|monitor (?:2|dois|do lado)))(?P<cheia> em tela cheia)?" + _JA)
 # (pedido, teclas, só vale no navegador)
 ATALHOS_FALADOS = tuple((re.compile(_VAI + padrao + _JA), teclas, navegador) for padrao, teclas, navegador in (
     (r"(?:abr\w+ (?:uma )?)?(?:nova aba|aba nova)", "ctrl t", True),
@@ -5646,6 +5648,15 @@ def comando_da_janela(comando):
         import win32com.client
         win32com.client.Dispatch("Shell.Application").MinimizeAll()
         falar("Certo.")
+        return True
+    if achado := OUTRO_MONITOR.fullmatch(comando):
+        if len(monitores()) < 2:
+            falar("Só encontrei um monitor ligado.")
+            return True
+        pesquisador.janela.fila_tela.put({"monitor": True})
+        if "tela cheia" in comando:
+            pesquisador.janela.fila_tela.put({"janela": "cheia"})
+        falar("Certo, fui para o outro monitor.")
         return True
     if (achado := TELA_DELE.fullmatch(comando)) and (achado["dele"] or not navegador_na_frente()):
         pesquisador.janela.fila_tela.put({"janela": "" if achado["sai"] else "cheia"})
@@ -7698,9 +7709,20 @@ class Regua(tk.Canvas):
         self.create_text(fim + 52, 13, text=f"{self.valor}%", anchor="e", fill=APAGADO, font=("Segoe UI", 9))
 
 
+def monitores():
+    return [win32api.GetMonitorInfo(item[0]) for item in win32api.EnumDisplayMonitors()]
+
+
+def monitor_guardado():
+    """O monitor da última vez, ou o principal se aquele não estiver ligado."""
+    todos, nome = monitores(), ler_ajustes().get("monitor")
+    return next((item for item in todos if item["Device"] == nome), None) or next(item for item in todos if item["Flags"] & 1)
+
+
 class Janela:
     LATERAL = 270     # largura do painel da esquerda
     NORMAL = 1120, 690  # até este tamanho nada cresce; em janela maior, tudo cresce junto
+    EM_PE = 750, 1150  # o mesmo, em monitor em pé: lá o painel fica em cima, e não na esquerda
     MAXIMO = 1340     # largura do conteúdo, antes de crescer: em telas muito largas ele fica centralizado
     CONVERSA = 860    # largura da caixa de chat, antes de crescer
     ATALHOS = (("Clima", "\ue706", "previsão do tempo"), ("Notícias", "\ue8a1", "notícias"), ("Tarefas", "\ue73a", "minhas tarefas"))
@@ -7730,15 +7752,16 @@ class Janela:
         self.fala_vista = ()                # o que a faixa de voz mostra agora
         self.ultimo_status = "Iniciando..."
         self.escala = 1.0                   # quanto tudo cresce em janela grande
+        self.em_pe = False
         self.modo = self.modo_antes = "normal"  # tamanho da janela: normal, grande (maximizada) ou cheia
         self.modo_em = 0.0
+        self.monitor_visto = None
 
         self.raiz = tk.Tk()
         self.raiz.withdraw()  # só aparece depois de pronta
         self.raiz.title("Jarvis")
-        x = max(0, (self.raiz.winfo_screenwidth() - 960) // 2)
-        y = max(0, (self.raiz.winfo_screenheight() - 640) // 2 - 30)
-        self.raiz.geometry(f"960x640+{x}+{y}")
+        self.medida_normal = self.no_meio(monitor_guardado())  # abre no monitor em que estava da última vez
+        self.raiz.geometry(self.medida_normal)
         self.raiz.minsize(820, 600)  # menos que isso não cabe o painel da esquerda
         self.raiz.configure(bg=FUNDO)
         self.corpo = tk.Frame(self.raiz, bg=FUNDO)
@@ -7870,6 +7893,7 @@ class Janela:
                 ("Minhas coisas", fazer(
                     ("Tarefas", "minhas tarefas"), ("Alarmes e lembretes", "meus lembretes"), ("Lista de compras", "minha lista de compras"), ("Placar das partidas", "como está o placar"), ("Modos", "meus modos"), None,
                     ("O que ele lembra de mim", "minhas memórias"), ("Histórico de pesquisas", "histórico"), ("Guardar uma cópia dos dados", "faz uma cópia dos meus dados"))), None,
+                *((("Ir para o outro monitor", self.trocar_monitor),) if len(monitores()) > 1 else ()),
                 ("Repetir a última fala", lambda: self.enviar("repete")), ("Pesquisa inteligente...", self.configurar), ("Jarvis no celular...", self.configurar_celular),
                 ("Abrir junto com o Windows", lambda: self.pedir("não inicia mais junto com o windows" if inicia_junto() else "inicia junto com o windows"), inicia_junto()))
 
@@ -7909,9 +7933,12 @@ class Janela:
         """Em janela grande tudo cresce junto; se ela for larga demais, o conteúdo fica no meio."""
         if evento.widget is not self.raiz:
             return
-        cabe = min(evento.width / self.NORMAL[0], evento.height / self.NORMAL[1])
+        em_pe = evento.height > evento.width * 1.3
+        largura, altura = self.EM_PE if em_pe else self.NORMAL
+        cabe = min(evento.width / largura, evento.height / altura)
         escala = max(10, min(25, int(cabe * 10 + 0.001))) / 10  # de décimo em décimo, para não refazer tudo a cada ponto
-        if escala != self.escala:
+        if (escala, em_pe) != (self.escala, self.em_pe):
+            self.em_pe = em_pe
             self.crescer(escala)
         self.corpo.place(relx=0.5, y=0, anchor="n", width=min(evento.width, round(self.MAXIMO * escala)), relheight=1)
         self.painel_em = 0
@@ -7931,9 +7958,12 @@ class Janela:
             botao.crescer(k)
         for item, x, y in self.atalhos:
             self.painel.coords(item, x * k, y * k)
-        self.painel.config(width=n(self.LATERAL))
-        self.painel.pack_configure(padx=(n(20), 0), pady=(0, n(18)))
-        self.direita.pack_configure(padx=n(20), pady=(0, n(18)))
+        self.painel.config(width=n(self.LATERAL), height=n(570))
+        if self.em_pe:
+            self.painel.pack_configure(side="top", fill="none", padx=0, pady=(n(10), 0))
+        else:
+            self.painel.pack_configure(side="left", fill="y", padx=(n(20), 0), pady=(0, n(18)))
+        self.direita.pack_configure(side="top" if self.em_pe else "right", padx=n(20), pady=(0, n(18)))
         self.acoes.config(height=n(34))
         self.entrada.config(font=("Segoe UI", n(12)))
         self.dica.config(font=("Segoe UI", n(12)))
@@ -8100,16 +8130,53 @@ class Janela:
             self.avisou = True
             self.bandeja.avisar("Continuo funcionando aqui. Clique no ícone para me abrir.")
 
-    def por_modo(self, modo):
+    @staticmethod
+    def no_meio(monitor):
+        """Tamanho e lugar da janela normal, no meio de um monitor."""
+        a, b, c, d = monitor["Work"]
+        largura, altura = min(960, c - a - 20), min(640, d - b - 40)
+        return f"{largura}x{altura}+{a + (c - a - largura) // 2}+{max(b, b + (d - b - altura) // 2 - 30)}"
+
+    def monitor(self):
+        """O monitor em que a janela está."""
+        return win32api.GetMonitorInfo(win32api.MonitorFromWindow(win32gui.GetAncestor(self.raiz.winfo_id(), 2), win32con.MONITOR_DEFAULTTONEAREST))
+
+    def trocar_monitor(self):
+        """Passa para o próximo monitor, do mesmo tamanho que estava: normal, grande ou em tela cheia."""
+        todos, modo = monitores(), self.modo
+        nomes = [item["Device"] for item in todos]
+        proximo = todos[(nomes.index(self.monitor()["Device"]) + 1) % len(todos)]
+        if modo != "cheia":
+            self.raiz.state("normal")
+            self.medida_normal = self.no_meio(proximo)
+            self.raiz.geometry(self.medida_normal)
+            self.raiz.update_idletasks()
+        self.por_modo(modo, proximo)
+
+    def por_modo(self, modo, monitor=None):
         """Deixa a janela normal, grande ou em tela cheia."""
         if modo == "cheia" and self.modo != "cheia":
             self.modo_antes = self.modo
+        estava_cheia, monitor = bool(self.raiz.attributes("-fullscreen")), monitor or self.monitor()
         self.modo, self.modo_em = modo, time.monotonic()
-        self.raiz.attributes("-fullscreen", modo == "cheia")
-        if modo != "cheia":
+        if estava_cheia and modo != "cheia":
+            self.raiz.attributes("-fullscreen", False)
+            self.raiz.state("normal")
+            x, y = map(int, re.fullmatch(r"\d+x\d+\+(-?\d+)\+(-?\d+)", self.medida_normal).groups())
+            a, b, c, d = monitor["Monitor"]
+            if not (a <= x < c and b <= y < d):  # ela mudou de monitor nesse meio tempo
+                self.medida_normal = self.no_meio(monitor)
+            self.raiz.geometry(self.medida_normal)
+            self.raiz.update_idletasks()
+        if modo == "cheia":
+            self.raiz.attributes("-fullscreen", True)
+        else:
             self.raiz.state("zoomed" if modo == "grande" else "normal")
             titulo_escuro(self.raiz)
         self.janela_raiz = win32gui.GetAncestor(self.raiz.winfo_id(), 2)
+        if modo == "cheia":  # o tkinter só sabe usar o monitor principal
+            a, b, c, d = monitor["Monitor"]
+            win32gui.SetWindowPos(self.janela_raiz, 0, a, b, c - a, d - b, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
         self.botao_tela.mudar("Sair da tela cheia" if modo == "cheia" else "Tela cheia", icone="\ue73f" if modo == "cheia" else "\ue740")
         if ler_ajustes().get("janela", "normal") != modo:
             salvar_ajuste("janela", modo)
@@ -8128,8 +8195,16 @@ class Janela:
 
     def acompanhar_modo(self):
         """Percebe quando a pessoa aumenta ou diminui a janela pelos botões do Windows, para lembrar depois."""
-        if self.modo == "cheia" or time.monotonic() - self.modo_em < 1:
+        if time.monotonic() - self.modo_em < 1:
             return
+        monitor = self.monitor()["Device"]
+        if monitor != self.monitor_visto and self.raiz.state() != "iconic":
+            self.monitor_visto = monitor
+            salvar_ajuste("monitor", monitor)
+        if self.modo == "cheia":
+            return
+        if self.raiz.state() == "normal":
+            self.medida_normal = self.raiz.geometry()
         modo = {"zoomed": "grande", "normal": "normal"}.get(self.raiz.state())
         if modo and modo != self.modo:
             self.modo = modo
@@ -8213,7 +8288,7 @@ class Janela:
         self.ultimo_status = texto
         if locutor and locutor.estado in ("falando", "pausada") and not (pesquisador and pesquisador.etapa):
             texto = "Falando..." if locutor.estado == "falando" else "Fala pausada"
-        estreita = self.raiz.winfo_width() < 560
+        estreita = self.em_pe
         self.status.config(text=texto.split("...")[0] if estreita else texto)
         cor = "#3ddc97" if texto.startswith("Ouvindo") else APAGADO if "desligado" in texto else AZUL
         self.ponto.itemconfig(self.luz, image=figura(self.ponto, round(12 * self.escala), round(12 * self.escala), FUNDO, ("bola", cor, 6 * self.escala, 6 * self.escala, 4.5 * self.escala)))
@@ -8259,6 +8334,9 @@ class Janela:
                             self.mensagens[i] = ("voce", depois)
                             self.conversa_velha = True
                             break
+                elif "monitor" in item:
+                    self.mostrar()
+                    self.trocar_monitor()
                 elif "janela" in item:
                     self.mostrar()
                     self.por_modo(item["janela"] or (self.modo_antes if self.modo == "cheia" else self.modo))
@@ -8719,7 +8797,7 @@ class Janela:
             self.desenhar_painel()
 
     def medir_reator(self, evento):
-        raio = max(60, min(round(200 * self.escala), min(evento.width, evento.height) // 2 - 4))
+        raio = max(60, min(round((300 if self.em_pe else 200) * self.escala), min(evento.width, evento.height) // 2 - 4))
         self.reator.place(relx=0.5, rely=0.5, anchor="center", width=raio * 2, height=raio * 2)
         self.reator_visto = raio
 
