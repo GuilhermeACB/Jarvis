@@ -5500,14 +5500,28 @@ ESCOLHER_ABA = r"""
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $A = [Windows.Automation.AutomationElement]
 $so_abas = New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
+$so_pagina = New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
+function Escolher($aba) { $aba.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+function Preta($tela) {
+  $paginas = @($tela.FindAll('Descendants', $so_pagina))
+  $paginas.Count -gt 0 -and @($paginas | Where-Object { -not $_.Current.BoundingRectangle.IsEmpty -and $_.Current.BoundingRectangle.Width -gt 50 }).Count -eq 0
+}
 foreach ($vez in 1..5) {
   foreach ($janela in @(JANELAS)) {
     try {
-      foreach ($aba in $A::FromHandle([IntPtr]$janela).FindAll('Descendants', $so_abas)) {
-        if ($aba.Current.Name -match 'TITULO') {
-          $aba.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-          "$janela"; exit
+      $tela = $A::FromHandle([IntPtr]$janela)
+      $abas = @($tela.FindAll('Descendants', $so_abas))
+      $aba = $abas | Where-Object { $_.Current.Name -match 'TITULO' } | Select-Object -First 1
+      if ($aba) {
+        [Console]::Out.WriteLine("$janela"); [Console]::Out.Flush()
+        [void][Console]::In.ReadLine()  # espera a janela aparecer: trocar de aba com ela minimizada deixa a página preta
+        Escolher $aba
+        Start-Sleep -Milliseconds 500
+        if (Preta $tela) {  # ir para outra aba e voltar faz o navegador desenhar a página de novo
+          $outra = $abas | Where-Object { $_.Current.Name -ne $aba.Current.Name } | Select-Object -First 1
+          if ($outra) { Escolher $outra; Start-Sleep -Milliseconds 500; Escolher $aba }
         }
+        exit
       }
     } catch {}
   }
@@ -5530,13 +5544,23 @@ def janelas_do_navegador():
 
 
 def escolher_aba(janelas, titulo):
-    """Passa para a aba com esse título. Devolve a janela dela, ou None."""
+    """Traz para a frente a janela que tem essa aba e passa para ela. Devolve a janela, ou None."""
     if not janelas:
         return None
     roteiro = ESCOLHER_ABA.replace("JANELAS", ",".join(map(str, janelas))).replace("TITULO", titulo)
     try:
-        saida = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", roteiro], capture_output=True, text=True,
-                               timeout=12, creationflags=0x08000000).stdout.strip()
+        processo = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", roteiro], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        limite = threading.Timer(12, processo.kill)
+        limite.start()
+        try:
+            saida = processo.stdout.readline().strip()
+            if saida.isdigit():
+                trazer_para_frente(int(saida))
+                time.sleep(0.5)
+            processo.communicate("\n")
+        finally:
+            limite.cancel()
     except (OSError, subprocess.SubprocessError) as erro:
         print(f"Erro ao procurar a aba: {erro}")
         return None
@@ -5546,9 +5570,7 @@ def escolher_aba(janelas, titulo):
 def mostrar_whatsapp():
     """Traz para a tela o WhatsApp que já está aberto no navegador; se não houver, abre um."""
     janela = escolher_aba(janelas_do_navegador(), TITULO_WHATSAPP)
-    if janela:
-        trazer_para_frente(janela)
-    else:
+    if not janela:
         webbrowser.open("https://web.whatsapp.com")
     return bool(janela)
 
