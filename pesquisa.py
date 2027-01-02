@@ -972,8 +972,8 @@ def responder(chave, pergunta, historico, chave_busca=None, cidade="", falado=Fa
                        "escolhendo o sentido que combina com a conversa. As que ele ensinou valem mais. Não explique nem comente a gíria, a não ser que ele "
                        "pergunte:\n- " + "\n- ".join(dicionario))
     if cidade:
-        instrucoes += (f"\n\nO usuário mora em {cidade}. Se a pergunta não disser o lugar, é essa a cidade. "
-                       "Para clima, use previsao_do_tempo.")
+        instrucoes += (f"\n\nO usuário mora em {cidade}. Se nem a pergunta nem a conversa disserem o lugar, é essa a cidade. "
+                       "Para clima, use previsao_do_tempo. Se ele quer saber se dá para sair, se vai ser tranquilo sair, veja a previsão desse dia e responda por ela.")
 
     def do_comeco():
         """A conversa com tudo que já foi encontrado."""

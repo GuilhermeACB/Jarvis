@@ -1936,9 +1936,11 @@ def lugar_do_clima(comando):
     resto = re.sub(r"\b(?:(?:n?ess[ea]|n?est[ea]|no|de|neste exato|nesse exato) (?:exato )?momento|depois de amanhã|(?:de |para |pra )?"
                    r"(?:hoje|amanhã|agora)|(?:de|à|da) (?:manhã|tarde|noite)|(?:d?o|d?e|de) (?:tempo|clima|chuva|calor|frio)|"
                    r"(?:d?a )?(?:temperatura|previsão)|atual(?:mente)?|por favor|jarvis|aqui|aí|lá fora|"
-                   r"(?:n?a |d?a |em )?minha cidade|(?:n?a |em )?(?:rua|casa))\b", " ", comando)
+                   r"(?:n?a |d?a |em )?minha cidade|(?:n?a |em )?(?:rua|casa)|"
+                   r"(?:para |pra )(?:eu |a gente )?(?:sair|ir|passear|viajar|correr|caminhar|pedalar|jogar|trabalhar|dar uma volta)(?: de casa)?|"
+                   r"de (?:casa|moto|carro|bicicleta|bike|ônibus|a pé))\b", " ", comando)
     achado = re.search(r"\b(?:em|de|do|da|no|na|para|pra) (.+)", " ".join(resto.split()))
-    return achado.group(1).strip(" ?.,") if achado else ""
+    return re.sub(r" (?:ou|se|que) .*", "", achado.group(1)).strip(" ?.,") if achado else ""
 
 
 OUTRO_DIA = r"\b(?:segunda|terça|quarta|quinta|sexta|sábado|domingo|semana|depois de amanhã|próximos dias)\b"
@@ -1967,6 +1969,9 @@ def falar_clima(comando):
         return
     mostrar_barra("clima", clima)
     hoje, amanha = clima["dias"]
+    if pesquisador:  # "e se eu quiser sair amanhã?", logo depois, é sobre este mesmo lugar
+        pesquisador.sessao.append({"quando": time.time(), "pergunta": comando, "texto": f"Tempo em {clima['cidade']}: {clima['graus']} graus, {clima['texto']}. Amanhã: {amanha['texto']}, "
+                                   f"de {amanha['min']} a {amanha['max']} graus, {amanha['chuva']} por cento de chance de chuva."})
     if "amanhã" in comando:
         falar(f"Amanhã em {clima['cidade']}: {amanha['texto']}, com mínima de {amanha['min']} e máxima de "
               f"{amanha['max']} graus. Chance de chuva: {amanha['chuva']} por cento.", na_barra=False)
@@ -1983,7 +1988,8 @@ PEDIDO_CLIMA = (r"\b(?:clima|temperatura|quantos graus|previsão|chover|chuva|ch
                 r"|\b(?:fazendo|fazer|faz|está|tá|estar) (?:muito |bem |mais )?(?:frio|calor|quente|sol)\b")
 # Só nestes casos a cidade do usuário vai junto com a pergunta para a IA
 PERTO = (r"\b(?:aqui|perto|próxim[oa]s? (?:de mim|daqui)|minha (?:cidade|região)|moro|onde (?:eu )?(?:estou|vivo))\b|"
-         r"\bquantos graus\b|" + PEDIDO_CLIMA)
+         r"\bquantos graus\b|\b(?:sair|passear|dar uma volta)\b.*\b(?:hoje|amanhã|agora|noite|tarde|manhã|tranquilo)\b|"
+         r"\b(?:hoje|amanhã|agora|noite|tarde|manhã)\b.*\b(?:sair|passear|dar uma volta)\b|" + PEDIDO_CLIMA)
 
 
 TRAVA = threading.Lock()  # a janela e a voz usam os mesmos arquivos
@@ -3527,6 +3533,21 @@ def quer_encerrar(comando):
         return True  # "encerra", sem dizer o quê
     return bool(ENCERRAR_CONVERSA.search(comando)) and len(comando.split()) <= 10 and not (
         re.search(OUTRO_PEDIDO, comando) or re.search(PERGUNTA, comando) or re.search(r"\bnão (?:\w+ )?(?:encerr|termin|finaliz|acab|fech|par|sai)", comando))
+
+
+# Fechar o Jarvis só com a ordem sozinha: "se eu quiser sair amanhã" é uma pergunta
+_ANTES_DE_SAIR = r"(?:(?:jarvis|pode|podia|por favor|agora|então|já|ok|tá|está|bom|beleza|valeu|obrigad[oa]|aí|você|quero que você|se) )*"
+_DEPOIS_DE_SAIR = r"(?: (?:por favor|agora|aí|já|jarvis|d?o jarvis|do programa|obrigad[oa]|valeu|tchau|até (?:logo|mais|amanhã)|então|tá|viu|cara|mano|meu amigo|amigo))*"
+FECHAR_JARVIS = re.compile(_ANTES_DE_SAIR + r"(?:sair|sai|saia|deslig(?:ar|a|ue))" + _DEPOIS_DE_SAIR)
+
+
+def quer_fechar_jarvis(comando):
+    """É para fechar o programa? Na dúvida, não: a frase segue como pergunta ou conversa."""
+    comando = " ".join(re.sub(r"[.,!?]", " ", comando.lower()).split())
+    if FECHAR_JARVIS.fullmatch(comando):
+        return True
+    return (bool(re.search(r"^(?:jarvis )?tchau\b|\btchau(?: (?:jarvis|tchau|cara|mano|amigo|meu amigo))*$", comando)) and len(comando.split()) <= 8
+            and not re.search(PERGUNTA, comando) and not re.search(r"\bnão\b|\btchau (?:em|no|na|para|pra|é)\b|\b(?:d[áa]r?|fal\w+|diz\w*|mand\w+|signific\w+) (?:um )?tchau\b", comando))
 
 
 def encerrar_conversa():
@@ -6336,7 +6357,7 @@ def executar_um(comando):
         controlar_spotify("pause")
     elif re.search(r"\b(?:continua|continuar|continue)\b", comando):
         controlar_spotify("play")
-    elif "youtube" not in comando and not re.search(r"\b(?:sair|desligar|encerrar|tchau)\b", comando) and (
+    elif "youtube" not in comando and not quer_fechar_jarvis(comando) and (
             respondendo == "playlist" or (re.search(PLAYLIST, comando) and (musica or re.search(
                 r"\b(?:mud\w+|troc\w+|quero|ouvir|escutar|abr\w+|inici\w+|comec\w+|começ\w+|reproduz\w*|spotify)\b|^(?:a |minha )?" + PLAYLIST, comando)))):
         nome, minha = nome_da_playlist(comando if re.search(PLAYLIST, comando) else re.sub(
@@ -6346,7 +6367,7 @@ def executar_um(comando):
         else:
             falar("Qual playlist, senhor?")
             aguardando_musica = "playlist"
-    elif musica or (respondendo and not re.search(r"\b(?:sair|desligar|encerrar|tchau)\b", comando)):
+    elif musica or (respondendo and not quer_fechar_jarvis(comando)):
         nome = musica.group(1) if musica else comando
         no_youtube = "youtube" in comando
         nome = re.sub(r"\b(?:no|do) (?:youtube|spotify)\b|\bpra mim\b", "", nome)
@@ -6413,7 +6434,7 @@ def executar_um(comando):
     elif re.search(r"\bdata\b|\bque dia\b", comando):
         mostrar_barra("hora")
         falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
-    elif re.search(r"\b(sair|desligar|tchau)\b", comando) and not re.search(r"\bnão\b", comando):
+    elif quer_fechar_jarvis(comando):
         if pelo_celular():  # fechado, ele não teria como ser aberto de longe
             falar("Se eu fechar, você perde o acesso pelo celular, então continuo aberto. Para desligar o PC, mande: desliga o computador.")
             return True
