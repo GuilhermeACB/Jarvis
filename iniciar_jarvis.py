@@ -15,7 +15,7 @@ import winreg
 
 URL = "https://raw.githubusercontent.com/GuilhermeACB/Jarvis/"
 VERSOES = "https://github.com/GuilhermeACB/Jarvis.git/info/refs?service=git-upload-pack"
-ARQUIVOS = ("pesquisa.py", "voz.py", "jarvis.py")  # o programa e os serviços de pesquisa e de voz
+ARQUIVOS = ("pesquisa.py", "voz.py", "dicionario.py", "jarvis.py")  # o programa e os serviços de pesquisa e de voz
 PASTA = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 JARVIS = os.path.join(PASTA, "jarvis.py")
 

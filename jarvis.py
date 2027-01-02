@@ -65,6 +65,10 @@ try:
     import voz as servico_de_voz
 except ImportError:
     servico_de_voz = None  # o Jarvis continua funcionando, só que por escrito
+try:
+    import dicionario
+except ImportError:
+    dicionario = None  # sem ele, as gírias vão direto para a IA
 
 # Jeitos diferentes de dizer a mesma coisa, para não soar repetitivo
 VARIACOES = {
@@ -2758,7 +2762,7 @@ ASSUNTOS = (
     ("Computador", ("volume (número)", "brilho em (número)", "grava a tela", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
                     "desliga o computador", "desliga o computador quando o jogo fechar", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
     ("Voz", ("coloca a voz do Animado", "coloca a voz do Grave", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
-    ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "faz uma cópia dos meus dados")))
+    ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "aprende que (palavra) quer dizer (sentido)", "esquece a palavra (palavra)", "meu dicionário", "faz uma cópia dos meus dados")))
 DICAS = ("Com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome.", "Depois da resposta, continue falando sem dizer meu nome.", "Dá para pedir duas coisas juntas: abre a Steam e toca um rock.")
 AJUDA = tuple(linha for assunto, comandos in ASSUNTOS for linha in (assunto.upper(), "  " + "  ·  ".join(comandos))) + ("DICAS", *("  " + dica for dica in DICAS))
 AJUDA_DE = re.compile(r"(?:(?:me|jarvis) )*(?:(?:ajuda|comandos|mostra os comandos|lista de comandos|o que (?:eu )?(?:posso|dá pra|dá para) (?:falar|pedir|fazer)|o que você (?:sabe fazer|faz|pode fazer)) )(?:com |de |do |da |dos |das |sobre |no |na |em |para |a |o |as |os |meus? |minhas? )*(?P<a>[\w -]+)")
@@ -2778,7 +2782,7 @@ INICIAR_JUNTO = re.compile(r"(?:(?:por favor|você|eu|quero|que|pode|jarvis|para
 COPIAR_DADOS = re.compile(r"(?:(?:por favor|você|eu|quero|que|pode|jarvis) )*(?:(?:faz|faça|fazer|cria|criar|salva|salvar|guarda|guardar) )(?:(?:uma?|o) )?(?:cópia|backup)(?: de segurança)?(?: (?:dos|de|do|das))?(?: (?:meus|minhas|seus|teus))?(?: (?:dados|coisas|jarvis|tudo|memórias))?(?: (?:do jarvis|por favor|agora))*")
 CONFERIR_RELOGIO = re.compile(r"(?:(?:por favor|você|pode|jarvis) )*(?:(?:confer|verific|olh|test)\w* (?:se )?)?(?:o |a )?(?:relógio|hora|horário)(?: (?:do|da|no|deste|desse) (?:meu )?(?:pc|computador|windows|relógio))?(?: (?:está|tá) (?:cert[oa]|errad[oa]|atrasad[oa]|adiantad[oa]))?")
 FALTA_PRO_ALARME = re.compile(r"(?:(?:jarvis|e|me|diz|fala) )*(?:quanto (?:tempo )?(?:falta|resta)|falta (?:muito|quanto))(?: (?:tempo|para|pra|pro|o|a|no|do|tocar|acabar|terminar|próximo))* (?P<tipo>alarme|despertador|timer|temporizador|lembrete)(?: (?:tocar|acabar|terminar|despertar))?")
-DADOS_PESSOAIS = ("tarefas.txt", "lembretes.json", "listas.json", "partidas.json", "memorias.json", "modos.json", "ajustes.json", "voz.json", "tratamento.txt", "cidade.txt", "pesquisas.json")
+DADOS_PESSOAIS = ("tarefas.txt", "lembretes.json", "listas.json", "partidas.json", "memorias.json", "dicionario.json", "modos.json", "ajustes.json", "voz.json", "tratamento.txt", "cidade.txt", "pesquisas.json")
 relogio_errado = None  # segundos de diferença para a hora da internet, quando for muito
 
 
@@ -3224,6 +3228,7 @@ class Pesquisador:
             for recado in self.conversar({"pergunta": pergunta, "historico": contexto, "diagnostico": diagnostico, "falado": self.falado, "continuando": self.continuando,
                                           "outras": ouvidas["outras"] if self.falado and ouvidas["frase"] and ouvidas["frase"] in pergunta.lower() else [],
                                           "tratamento": tratamento, "jeito": ajuste_do_jeito, "memorias": lembradas,
+                                          "dicionario": dicionario.sentidos_para(pergunta) if dicionario else [],
                                           "estado": estado_para_ia(pergunta), "passado": conversas_antigas(pergunta), "cidade": self.cidade_se_preciso(pergunta, contexto)}, numero):
                 if numero != self.numero:
                     return
@@ -5955,10 +5960,42 @@ def tirar_xingo(comando):
     return limpo
 
 
+def e_programa(nome):
+    """Há um programa com esse nome neste computador? "Derruba o Discord" é fechar; "derruba o rei" não é."""
+    try:
+        return bool(nome and achar_programa(nome, programas()))
+    except Exception:
+        return False
+
+
+def pelo_dicionario(comando):
+    """O pedido com as gírias e os sinônimos trocados pelo que o Jarvis atende."""
+    if not dicionario or aguardando_musica or montando_modo or esperando_tarefa or esperando_horario:
+        return comando  # é a resposta de uma pergunta
+    return dicionario.traduzir(comando, e_programa)
+
+
+def comando_do_dicionario(comando):
+    """"Aprende que bagulho quer dizer Discord", "esquece a palavra bagulho", "meu dicionário". Devolve False se não for com ele."""
+    resposta = dicionario.comando(comando, SEGREDO) if dicionario else None
+    if not resposta:
+        return False
+    if resposta[1]:
+        print("\n".join(resposta[1]))
+    falar(resposta[0], pessoal=True)
+    return True
+
+
 def executar(comando):
     """Executa o comando, ou os comandos ditos juntos. Devolve False quando for para encerrar."""
     comando = tirar_xingo(comando)
     registrar("Você", "(pedido particular)" if esperando_tarefa or PARTICULAR.search(comando) else comando)
+    global sem_xingo
+    traduzido = pelo_dicionario(comando)
+    if traduzido != comando:  # se for parar na IA, ela recebe a frase como foi dita
+        print(f"(Pelo dicionário: {traduzido})")
+        sem_xingo = traduzido, sem_xingo[1] or comando
+        comando = traduzido
     partes = [comando] if aguardando_musica or montando_modo or esperando_tarefa else separar_pedidos(comando)
     for i, parte in enumerate(partes):
         antes = esperando_sim, esperando_tela
@@ -5998,7 +6035,7 @@ def executar_um(comando):
     if respondendo and (mais_do_spotify(comando) or musica_do_gosto(comando, True) or comando_de_modo(comando) or comando_de_email(comando) or comando_de_diagnostico(comando) or curtir_musica(comando) or volume_do_programa(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_musica(comando)
                         or comando_de_abrir(comando)):
         pass
-    elif not respondendo and (comando_de_tarefa(comando) or comando_do_dia_a_dia(comando) or mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
+    elif not respondendo and (comando_do_dicionario(comando) or comando_de_tarefa(comando) or comando_do_dia_a_dia(comando) or mais_do_spotify(comando) or comando_de_organizacao(comando) or comando_de_intervalo(comando) or comandos_rapidos(comando) or comando_da_janela(comando) or comando_de_modo(comando) or comando_de_email(comando) or musica_do_gosto(comando) or curtir_musica(comando) or volume_do_programa(comando) or estado_do_pc(comando) or comando_de_diagnostico(comando)
                              or comando_de_bom_dia(comando) or comando_de_memoria(comando) or comando_de_alarme(comando) or comando_do_computador(comando) or comando_de_voz(comando) or comando_de_musica(comando) or comando_de_conversa(comando) or comando_de_pesquisa(comando)
                              or comando_de_abrir(comando)):
         pass
@@ -7743,7 +7780,7 @@ def trabalhar(janela):
                 pesquisador.falado, pesquisador.continuando = falado, continuando
                 # Se ele esperava o nome da música, depois vem música: nada de continuar ouvindo
                 conversando = falado and not aguardando_musica and (
-                    not re.search(SEM_CONVERSA, comando) or bool(re.search(r"\b" + TIPOS + r"\b", comando)))
+                    not re.search(SEM_CONVERSA, pelo_dicionario(comando)) or bool(re.search(r"\b" + TIPOS + r"\b", comando)))
                 ate, anterior = 0, comando
                 pesquisador.seguindo = False
                 if quer_encerrar(comando) or ((continuando or primeira) and not aguardando_musica and ENCERRAR.fullmatch(comando)):

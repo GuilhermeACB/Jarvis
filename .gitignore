@@ -38,3 +38,6 @@ copias/
 
 # Ultimos pedidos e respostas
 mensagens.txt
+
+# Palavras que o usuario ensinou
+dicionario.json*
