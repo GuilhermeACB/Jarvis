@@ -2768,7 +2768,7 @@ ASSUNTOS = (
     ("Música", ("toca (música)", "dá play", "dá play em (música)", "coloca uma música do seu gosto", "coloca a playlist (nome)", "toca músicas do (artista)", "toca o álbum (nome)", "coloca (música) na fila", "que música é essa", "curte essa música",
                 "toca minhas curtidas", "pausa", "volta a tocar", "próxima música", "música anterior")),
     ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "entra na call do (nome)", "sai da call",
-                             "nova aba", "fecha a aba", "tela cheia", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
+                             "nova aba", "fecha a aba", "tela cheia", "fica em tela cheia", "sai da tela cheia", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
     ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
     ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
                              "me lembra de (algo) a cada hora", "meus lembretes")),
@@ -5516,6 +5516,12 @@ MAXIMIZAR = re.compile(_VAI + r"(?P<acao>maximiz\w+|restaur\w+|(?:traz|mostr|vol
 AREA_DE_TRABALHO = re.compile(_VAI + r"(?:mostr|v[aá]i?|abr|ir|volt)\w* (?:(?:pra|para|a|na) )*(?:área de trabalho|desktop)" + _JA)
 TROCAR_JANELA = re.compile(_VAI + r"(?:troc|mud|altern)\w* (?:de |a )?janela" + _JA + r"|" + _VAI + r"(?:volta (?:pra|para) )?(?:a )?(?:outra janela|janela anterior)" + _JA)
 DIGITAR = re.compile(r"(?:(?:por favor|você|pode|jarvis) )*digit(?:a|e|ar) (?:aí |isso |assim )?[:,]?\s*(?P<texto>.+?)(?P<enter> e (?:aperta|dá|da|tecla|manda) (?:o )?enter)?")
+_ELE = r"(?:você|vc|tu|o jarvis|(?:a |o )?(?:sua |seu |tua |teu )(?:janela|tela|app|aplicativo|programa)|a (?:janela|tela) do jarvis|o (?:app|aplicativo|programa) do jarvis)"
+# A janela do próprio Jarvis. Sem dizer de quem é, "tela cheia" vale para o navegador se ele estiver na frente
+TELA_DELE = re.compile(r"(?:(?:por favor|pode|eu|quero|queria|que|agora|aí|jarvis|então|cara) )*(?:"
+                       r"(?P<dele>(?:(?:coloc|bot|põe|deix|abr)\w* )?" + _ELE + r" (?:fi\w+ |vá |vai |entr\w+ )?(?:sempre )?(?:em |na |pra |para )?(?:a )?tela (?:cheia|inteira|toda)|(?:fi(?:ca|car|que)|se coloca|vai|vá|entra|entre|abre)(?: sempre)? (?:em |na |pra |para )(?:a )?tela (?:cheia|inteira)|maximiz\w+ (?:o jarvis|a sua janela|sua janela|você))"
+                       r"|(?P<sem>(?:(?:coloc|bot|põe|deix)\w* (?:em |na )?)?tela (?:cheia|inteira))"
+                       r"|(?P<sai>(?:sai\w*|tir\w*)(?: " + _ELE + r")? (?:da |a |de )?tela (?:cheia|inteira)))" + _JA)
 # (pedido, teclas, só vale no navegador)
 ATALHOS_FALADOS = tuple((re.compile(_VAI + padrao + _JA), teclas, navegador) for padrao, teclas, navegador in (
     (r"(?:abr\w+ (?:uma )?)?(?:nova aba|aba nova)", "ctrl t", True),
@@ -5641,6 +5647,10 @@ def comando_da_janela(comando):
         win32com.client.Dispatch("Shell.Application").MinimizeAll()
         falar("Certo.")
         return True
+    if (achado := TELA_DELE.fullmatch(comando)) and (achado["dele"] or not navegador_na_frente()):
+        pesquisador.janela.fila_tela.put({"janela": "" if achado["sai"] else "cheia"})
+        falar("Certo, saí da tela cheia." if achado["sai"] else "Certo, tela cheia. Para sair, aperte F11.")
+        return True
     if TROCAR_JANELA.fullmatch(comando):
         abertas = [(nomes, janela) for nomes, _, janela in janelas_abertas() if not win32gui.IsIconic(janela)]
         if len(abertas) < 2:
@@ -5731,6 +5741,10 @@ foreach ($vez in 1..5) {
   Start-Sleep -Milliseconds 300
 }
 """
+
+
+def navegador_na_frente():
+    return win32gui.GetForegroundWindow() in janelas_do_navegador()
 
 
 def janelas_do_navegador():
@@ -7716,6 +7730,8 @@ class Janela:
         self.fala_vista = ()                # o que a faixa de voz mostra agora
         self.ultimo_status = "Iniciando..."
         self.escala = 1.0                   # quanto tudo cresce em janela grande
+        self.modo = self.modo_antes = "normal"  # tamanho da janela: normal, grande (maximizada) ou cheia
+        self.modo_em = 0.0
 
         self.raiz = tk.Tk()
         self.raiz.withdraw()  # só aparece depois de pronta
@@ -7740,6 +7756,8 @@ class Janela:
         self.status.pack(side="left", pady=(4, 0))
         ajustes = Botao(cabecalho, "Ajustes", lambda: abrir_menu(ajustes, self.opcoes()), icone="\ue713")
         ajustes.pack(side="right", before=self.status)
+        self.botao_tela = Botao(cabecalho, "Tela cheia", self.alternar_tela_cheia, icone="\ue740")
+        self.botao_tela.pack(side="right", padx=(0, 8), before=self.status)
         self.botao_voz = Botao(cabecalho, "Voz", self.alternar_voz, icone="\ue767")
         self.botao_voz.pack(side="right", padx=(0, 8), before=self.status)
         self.botao_mic = Botao(cabecalho, "Microfone", self.alternar_microfone, icone="\ue720")
@@ -7796,9 +7814,10 @@ class Janela:
         atalhos = [botao(texto, icone, lambda comando=comando: self.pedir(comando)) for texto, icone, comando in self.ATALHOS]
         self.atalhos = [(self.painel.create_window(1 + i % 2 * (metade + 8), 202 + i // 2 * 42, window=item, anchor="nw"),
                          1 + i % 2 * (metade + 8), 202 + i // 2 * 42) for i, item in enumerate(atalhos + [musica, ajuda, self.botao_historico])]
-        self.botoes = atalhos + [musica, ajuda, self.botao_historico, ajustes, self.botao_voz, self.botao_mic,
+        self.botoes = atalhos + [musica, ajuda, self.botao_historico, ajustes, self.botao_tela, self.botao_voz, self.botao_mic,
                                  self.botao_parar, self.botao_pausar, self.botao_calar]
-        self.raiz.bind("<Escape>", lambda evento: (parar_alarme(), locutor and locutor.parar()))
+        self.raiz.bind("<Escape>", self.esc)
+        self.raiz.bind("<F11>", lambda evento: self.alternar_tela_cheia())
 
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
         # A conversa escrita fica guardada: só aparece pelo botão Histórico. No lugar dela, o reator
@@ -7831,6 +7850,10 @@ class Janela:
         self.barra = Barra(self.raiz, self.mostrar, self.encerrar, self.motor, self.motor_luz)
         self.raiz.protocol("WM_DELETE_WINDOW", self.esconder)
         self.raiz.bind("<Unmap>", self.minimizou)
+        guardado = ler_ajustes().get("janela")  # abre do jeito que estava da última vez
+        if guardado in ("grande", "cheia"):
+            self.modo = self.modo_antes = "grande"
+            self.por_modo(guardado)
 
     def opcoes(self):
         """O que fica no menu Ajustes, por assunto."""
@@ -8077,8 +8100,44 @@ class Janela:
             self.avisou = True
             self.bandeja.avisar("Continuo funcionando aqui. Clique no ícone para me abrir.")
 
+    def por_modo(self, modo):
+        """Deixa a janela normal, grande ou em tela cheia."""
+        if modo == "cheia" and self.modo != "cheia":
+            self.modo_antes = self.modo
+        self.modo, self.modo_em = modo, time.monotonic()
+        self.raiz.attributes("-fullscreen", modo == "cheia")
+        if modo != "cheia":
+            self.raiz.state("zoomed" if modo == "grande" else "normal")
+            titulo_escuro(self.raiz)
+        self.janela_raiz = win32gui.GetAncestor(self.raiz.winfo_id(), 2)
+        self.botao_tela.mudar("Sair da tela cheia" if modo == "cheia" else "Tela cheia", icone="\ue73f" if modo == "cheia" else "\ue740")
+        if ler_ajustes().get("janela", "normal") != modo:
+            salvar_ajuste("janela", modo)
+
+    def alternar_tela_cheia(self):
+        self.por_modo(self.modo_antes if self.modo == "cheia" else "cheia")
+
+    def esc(self, evento):
+        """Cala a voz ou o alarme. Se estava tudo quieto, sai da tela cheia."""
+        quieto = not alarme_tocando and not (locutor and locutor.estado)
+        parar_alarme()
+        if locutor:
+            locutor.parar()
+        if quieto and self.modo == "cheia":
+            self.alternar_tela_cheia()
+
+    def acompanhar_modo(self):
+        """Percebe quando a pessoa aumenta ou diminui a janela pelos botões do Windows, para lembrar depois."""
+        if self.modo == "cheia" or time.monotonic() - self.modo_em < 1:
+            return
+        modo = {"zoomed": "grande", "normal": "normal"}.get(self.raiz.state())
+        if modo and modo != self.modo:
+            self.modo = modo
+            salvar_ajuste("janela", modo)
+
     def mostrar(self):
         self.raiz.deiconify()
+        self.por_modo(self.modo)  # escondida, ela esquece que estava grande
         self.raiz.lift()
         self.raiz.focus_force()
         self.entrada.focus_set()
@@ -8200,6 +8259,9 @@ class Janela:
                             self.mensagens[i] = ("voce", depois)
                             self.conversa_velha = True
                             break
+                elif "janela" in item:
+                    self.mostrar()
+                    self.por_modo(item["janela"] or (self.modo_antes if self.modo == "cheia" else self.modo))
                 elif "abrir" in item:
                     {"voz": self.configurar_voz, "celular": self.configurar_celular}.get(item["abrir"], self.configurar)()
                 else:
@@ -8220,6 +8282,7 @@ class Janela:
             if self.conversa_velha and self.conversa.winfo_ismapped():
                 self.conversa_velha = False
                 self.desenhar_conversa()
+            self.acompanhar_modo()
             self.acompanhar_voz()
             self.desenhar_fala()
             self.desenhar()
