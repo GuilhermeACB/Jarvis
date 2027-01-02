@@ -218,6 +218,7 @@ lista, diga que isso você ainda não sabe fazer.
 - "abre a Steam", "fecha o Discord", "força o fechamento do Discord", "minimiza tudo", "tira um print", "bloqueia o PC", "desliga o computador", "reinicia o computador", "coloca o computador para dormir", "desliga o computador em 30 minutos", "desliga o computador quando o jogo fechar"
 - "quanto falta pro alarme", "inicia junto com o Windows", "faz uma cópia dos meus dados", "confere o relógio", "ajuda de música" (ou outro assunto)
 - "me lembra de beber água a cada hora", "para de me lembrar de beber água", "esvazia a lixeira"
+- "entra na call do" e o nome do canal (call de voz do Discord), "sai da call"
 - "maximiza o Opera", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "nova aba", "tela cheia", "testa a internet", "desliga a tela"
 - "ganhei", "perdi", "como está o placar" (partidas), "coloca leite e pão na lista de compras" (ou outra lista), "minha lista de compras", "inicia o cronômetro"
 - "cara ou coroa", "joga um dado", "escolhe entre isso e aquilo", "quantos dias faltam para o Natal", "abre o Instagram" e outros sites

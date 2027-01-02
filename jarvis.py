@@ -2767,7 +2767,7 @@ ASSUNTOS = (
     ("Conversa", ("qualquer pergunta", "nova conversa", "encerrar conversa", "repete", "parar a pesquisa", "histórico de pesquisas", "histórico de mensagens", "me chama de (nome)", "meus apelidos", "fala mais formal", "seja mais resenha")),
     ("Música", ("toca (música)", "dá play", "dá play em (música)", "coloca uma música do seu gosto", "coloca a playlist (nome)", "toca músicas do (artista)", "toca o álbum (nome)", "coloca (música) na fila", "que música é essa", "curte essa música",
                 "toca minhas curtidas", "pausa", "volta a tocar", "próxima música", "música anterior")),
-    ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads",
+    ("Programas e janelas", ("abre (programa, jogo ou site)", "fecha (programa)", "força o fechamento do (programa)", "maximiza o (programa)", "troca de janela", "mostra a área de trabalho", "abre meus downloads", "entra na call do (nome)", "sai da call",
                              "nova aba", "fecha a aba", "tela cheia", "digita (texto)", "abre o bloco de notas e digita (texto)", "procura (assunto) no YouTube", "entra no Instagram do (nome)")),
     ("Modos", ("modo jogo", "cria o modo (nome) com (programas)", "coloca (programa) no modo (nome)", "meus modos")),
     ("Alarmes e lembretes", ("me acorda às (hora)", "me acorda às (hora) de segunda a sexta", "muda o alarme para as (hora)", "quanto falta pro alarme", "timer de (número) minutos", "me lembra de (algo) às (hora)",
@@ -4051,6 +4051,9 @@ def comando_do_computador(comando):
         if acao == "fechar" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             for ordem in quando:
                 executar_um(ordem)
+            return True
+        if acao == "entrar na call" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            entrar_na_call(quando)
             return True
         if acao == "mexer nisso" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             windows_abaixa_em_chamada(parar=True)
@@ -5775,6 +5778,204 @@ def mostrar_whatsapp():
     return bool(janela)
 
 
+# ---------- Calls do Discord ----------
+# Clica nos botões do próprio Discord, como a pessoa faria: não usa a senha nem o código da conta
+MEXER_NO_DISCORD = r"""
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+$A = [Windows.Automation.AutomationElement]
+$T = [Windows.Automation.ControlType]
+function Tipo($tipo) { New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, $tipo) }
+$tela = $A::FromHandle([IntPtr]JANELA)
+$achados = @()
+while ($ordem = [Console]::In.ReadLine()) {
+  try {
+    if ($ordem -match '^clica (\d+)$') {
+      $alvo = $achados[[int]$Matches[1]]
+      $alvo.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+      [Console]::Out.WriteLine("0`tok")
+    } else {
+      $tipo, $padrao = switch ($ordem) {
+        'canais' { $T::Button, '\((canal de voz|voice channel)' }
+        'sair' { $T::Button, '^(Desconectar|Disconnect)$' }
+        'confirmar' { $T::Button, '^(Confirmar|Confirm)$' }
+        'botoes' { $T::Button, '.' }
+        'campo' { $T::ComboBox, '^Quick Switcher$' }
+        'busca' { $T::ListItem, ', (canal de voz|voice channel)' }
+      }
+      $achados = @($tela.FindAll('Descendants', (Tipo $tipo)) | Where-Object { $_.Current.Name -match $padrao -and ($ordem -ne 'busca' -or $_.Current.AutomationId -like 'quick-switcher*') })
+      for ($i = 0; $i -lt $achados.Count; $i++) { [Console]::Out.WriteLine("$i`t" + ($achados[$i].Current.Name -replace '\s+', ' ')) }
+    }
+  } catch {}
+  [Console]::Out.WriteLine('.')
+}
+"""
+_CALL = r"(?:call(?! of\b)|cal|caul|col|kol|cou|chamada|canal de voz|sala de voz)"
+_FIM_DA_CALL = r"(?: (?:com (?:os |as )?(?:meus |minhas )?(?:amigos|amigas|parceiros|manos|caras|galera|pessoal)|com a (?:galera|rapaziada)|(?:n|d)o (?:meu )?discord|por favor|agora|aí|aqui|lá|(?:pra|para) mim))*"
+ENTRAR_NA_CALL = re.compile(_POLIDO + r"(?:abr\w+ (?:o )?(?:meu )?discord e (?:me )?)?(?:(?:entr|conect)\w*|coloc\w+|bot\w+|põe|abr\w+|vai|ir) (?:me )?(?:(?:no|pelo) (?:meu )?discord (?:e (?:entr\w+ )?)?)?(?:(?:n?[oa]|em|n?uma?|pra|para|com) )?(?:minha )?"
+                            + _CALL + r"(?: (?:de voz|(?:n|d)o discord))?(?: (?:d[aeo]s? |chamad[ao] )?(?P<nome>.+?))??" + _FIM_DA_CALL)
+SAIR_DA_CALL = re.compile(_POLIDO + r"(?:(?:sai|sair|saia|sa[ií]a|desconect\w+|me tir\w+|tir\w+) (?:me )?(?:d?[ao] |de )?(?:minha )?|(?:deslig|encerr|fech|termin)\w* (?:a )?)" + _CALL + r"(?: d[aeo]s? .+?)?" + _FIM_DA_CALL)
+
+
+def janela_do_discord():
+    """A janela do Discord, mesmo minimizada. A de atualização, que é pequena, não serve."""
+    achadas = []
+
+    def ver(janela, _):
+        if win32gui.IsWindowVisible(janela) and win32gui.GetWindowText(janela) and os.path.basename(caminho_do_processo(janela)[0]).lower() == "discord.exe":
+            x, y, fim_x, fim_y = win32gui.GetWindowRect(janela)
+            if win32gui.IsIconic(janela) or (fim_x - x > 500 and fim_y - y > 400):
+                achadas.append(janela)
+        return True
+    win32gui.EnumWindows(ver, None)
+    return achadas[0] if achadas else None
+
+
+class BotoesDoDiscord:
+    """Vê e aperta os botões da janela do Discord."""
+
+    def __init__(self, janela):
+        self.janela = janela
+        self.processo = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", MEXER_NO_DISCORD.replace("JANELA", str(janela))], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+        self.limite = threading.Timer(60, self.processo.kill)
+        self.limite.start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.limite.cancel()
+        self.processo.kill()
+
+    def pedir(self, ordem):
+        """Os nomes achados, na ordem em que "clica" conta."""
+        self.processo.stdin.write(ordem + "\n")
+        self.processo.stdin.flush()
+        nomes = []
+        while (linha := self.processo.stdout.readline()) and linha.strip() != ".":
+            nomes.append(linha.rstrip("\r\n").partition("\t")[2])
+        if not linha:
+            raise OSError("o Discord não respondeu")
+        return nomes
+
+    def esperar(self, ordem, segundos, quantos=1):
+        fim = time.time() + segundos
+        while True:
+            nomes = self.pedir(ordem)
+            if len(nomes) >= quantos or time.time() > fim:
+                return nomes
+            time.sleep(0.3)
+
+    def na_frente(self):
+        return win32gui.GetForegroundWindow() == self.janela
+
+
+def escolher_call(nome, canais):
+    """Posição do canal pedido em [(canal, servidor)]. Vale também o nome do servidor, se ele só tiver um canal de voz."""
+    if achado := achar_programa(nome, [(canal, i) for i, (canal, _) in enumerate(canais)]):
+        return achado[1]
+    if achado := achar_programa(nome, [(servidor, servidor) for _, servidor in canais if servidor]):
+        do_servidor = [i for i, (_, servidor) in enumerate(canais) if servidor == achado[1]]
+        return do_servidor[0] if len(do_servidor) == 1 else None
+    return None
+
+
+def procurar_call(discord, nome):
+    """Acha o canal e deixa pronto para clicar. Devolve (posição, nome do canal, outros canais vistos)."""
+    vistos = []
+    canais = [(re.split(r" \((?:canal de voz|voice channel)", texto, flags=re.I)[0], "") for texto in discord.pedir("canais")]
+    if (i := escolher_call(nome, canais)) is not None:
+        return i, canais[i][0], vistos
+    vistos += [canal for canal, _ in canais]
+    if not discord.na_frente():
+        return None, None, vistos
+    if not discord.pedir("campo"):  # com a busca já aberta, o atalho fecharia
+        combinar("ctrl k")  # a busca do Discord: com "!" na frente, só mostra canais de voz de todos os servidores
+    if not discord.esperar("campo", 3):
+        return None, None, vistos
+    tentativas = list(dict.fromkeys([nome, nome.split()[0], nome.split()[0][:4]]))
+    for tentativa in tentativas:
+        if not discord.na_frente():  # a pessoa trocou de janela: o texto cairia no lugar errado
+            return None, None, vistos
+        combinar("ctrl a")
+        digitar("!" + tentativa)
+        time.sleep(0.7)
+        canais = []
+        for texto in discord.pedir("busca"):
+            canal, _, servidor = re.split(r", (canal de voz|voice channel)(?:, )?", texto, maxsplit=1, flags=re.I)
+            canais.append((canal, servidor))
+        if (i := escolher_call(nome, canais)) is not None:
+            return i, canais[i][0], vistos
+        vistos += [canal for canal, _ in canais]
+    if discord.na_frente():
+        apertar(win32con.VK_ESCAPE)
+    return None, None, vistos
+
+
+def entrar_na_call(nome):
+    nome = nome or ler_ajustes().get("ultima_call")
+    if not nome:
+        falar("Qual call? Diga, por exemplo: entra na call do, e o nome do canal.")
+        return
+    janela = janela_do_discord()
+    falar("Indo pro Discord." if janela else "Abrindo o Discord.")
+    try:
+        if not janela:
+            os.startfile("discord://")
+            fim = time.time() + 45
+            while not janela and time.time() < fim:
+                time.sleep(0.5)
+                janela = janela_do_discord()
+            if not janela:
+                falar("O Discord não abriu. Abra ele e peça de novo.")
+                return
+        trazer_para_frente(janela)
+        with BotoesDoDiscord(janela) as discord:
+            if len(discord.esperar("botoes", 25, quantos=15)) < 15:  # acabou de abrir: espera carregar
+                falar("O Discord não carregou. Veja se ele está pedindo para entrar na conta.")
+                return
+            ja_estava = bool(discord.pedir("sair"))
+            i, canal, vistos = procurar_call(discord, nome)
+            if canal is None:
+                outros = list(dict.fromkeys(vistos))[:4]
+                falar(f"Não achei a call {nome}." + (f" Achei estas: {', '.join(outros)}." if outros else " Confira o nome do canal no Discord."))
+                return
+            discord.pedir(f"clica {i}")
+            if ja_estava and discord.esperar("confirmar", 1):  # ele pergunta se quer mesmo trocar de canal
+                discord.pedir("clica 0")
+            if not discord.esperar("sair", 4):  # a busca pode só ter mostrado o servidor: clica no canal da lista
+                canais = [(re.split(r" \((?:canal de voz|voice channel)", texto, flags=re.I)[0], "") for texto in discord.pedir("canais")]
+                if (i := next((i for i, (nome_dele, _) in enumerate(canais) if nome_dele == canal), None)) is not None:
+                    discord.pedir(f"clica {i}")
+            if not discord.esperar("sair", 6):
+                falar(f"Cliquei na call {canal}, mas não vi se entrou. Dá uma olhada no Discord.")
+                return
+    except (OSError, ValueError) as erro:
+        print(f"(Erro ao entrar na call: {erro})")
+        falar("Não consegui mexer no Discord agora. Tente de novo.")
+        return
+    salvar_ajuste("ultima_call", canal)
+    falar(f"Pronto, você está na call {canal}.")
+
+
+def sair_da_call():
+    janela = janela_do_discord()
+    try:
+        if janela:
+            with BotoesDoDiscord(janela) as discord:
+                if not discord.esperar("sair", 2):  # minimizado, ele pode não mostrar os botões
+                    trazer_para_frente(janela)
+                    discord.esperar("sair", 2)
+                if discord.pedir("sair"):
+                    discord.pedir("clica 0")
+                    falar("Saí da call.")
+                    return
+    except OSError as erro:
+        print(f"(Erro ao sair da call: {erro})")
+    falar("Não vi nenhuma call aberta no Discord.")
+
+
 # ---------- Sites ----------
 PAGINAS = {"instagram": "https://www.instagram.com", "insta": "https://www.instagram.com", "netflix": "https://www.netflix.com", "twitch": "https://www.twitch.tv", "tiktok": "https://www.tiktok.com", "tik tok": "https://www.tiktok.com", "facebook": "https://www.facebook.com",
          "twitter": "https://x.com", "x": "https://x.com", "gmail": "https://mail.google.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com", "chat gbt": "https://chatgpt.com", "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
@@ -5885,6 +6086,7 @@ NA_PLAYLIST = re.compile(_POLIDO + r"(?:adicion|coloc|bot|põe|salv|guard)\w* (?
 
 def comando_do_dia_a_dia(comando):
     """Jeitos curtos de pedir e coisas do dia a dia. Devolve False se não for com ele."""
+    global esperando_sim
     comando = " ".join(comando.split()).strip(" .,!?")
     for padrao, certo in _SOM:
         if padrao.fullmatch(comando):
@@ -5899,6 +6101,17 @@ def comando_do_dia_a_dia(comando):
         mostrar_whatsapp()
         if zap["resto"]:
             comando_de_abrir("abre " + zap["resto"])
+    elif SAIR_DA_CALL.fullmatch(comando):
+        sair_da_call()
+    elif achado := ENTRAR_NA_CALL.fullmatch(comando):
+        if pelo_celular():  # de longe, o microfone do PC abriria sem ninguém perceber
+            falar(f"Isso abre o microfone do PC para quem estiver na call. Posso entrar{' na ' + achado['nome'] if achado['nome'] else ''}?")
+            esperando_sim = "entrar na call", achado["nome"], time.time() + 30
+        else:
+            nome, *resto = re.split(rf",? e (?:depois |também )?(?={_ORDEM} \w)", achado["nome"] or "", maxsplit=1)
+            entrar_na_call(nome)
+            if resto:
+                executar_um(resto[0])
     elif NA_PLAYLIST.fullmatch(comando):
         falar("Colocar em playlist eu ainda não faço. Posso salvar nas suas curtidas: diga, curte essa música.")
     elif re.fullmatch(_POLIDO + r"quanto tempo (?:ainda )?falta", comando):
