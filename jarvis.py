@@ -735,6 +735,7 @@ def ouvir(reconhecedor, microfone, espera=5, ceder=None, atento=False):
 
 # ---------- Conversa contínua ----------
 CONVERSA = 12  # segundos ouvindo sem precisar do nome, depois de cada resposta
+CONVERSA_INICIAL = 30  # depois do "boa noite" de quando abre: tempo para o primeiro pedido, sem precisar do nome
 # Depois destes pedidos o som é da música ou do vídeo, e não do usuário
 SEM_CONVERSA = (r"\b(?:to(?:c|qu)\w*|coloc\w+|coloque|bot(?:a|ar|e)|músicas?|play ?lists?|spotify|youtube|paus\w+|des ?paus\w+|continu\w+|volt\w+|retom\w+|solt\w+|play|som|"
                 r"próxima|pula|pular)\b")
@@ -7418,7 +7419,7 @@ def trabalhar(janela):
             microfone = abrir_microfone(reconhecedor, gravar)
             reconhecedor.adjust_for_ambient_noise(microfone, duration=2)
             falar(saudacao())
-            print('(Diga "Jarvis" seguido do comando.)')
+            print('(Pode falar direto agora. Depois que a conversa acabar, comece com "Jarvis".)')
         except (OSError, AttributeError, AssertionError, sr.WaitTimeoutError):
             if microfone:
                 fechar_microfone(microfone)
@@ -7428,6 +7429,7 @@ def trabalhar(janela):
         threading.Thread(target=conferir_relogio, daemon=True).start()
 
         ativo, conversando, ate, anterior = True, False, 0, ""
+        primeira = False  # cumprimentou e está esperando o primeiro pedido
         tentar_em = time.monotonic() + 3  # sem microfone, quando procurar um de novo
 
         def religar():
@@ -7453,6 +7455,15 @@ def trabalhar(janela):
             ate = time.time() + CONVERSA
             mostrar_barra("continuar")
 
+        def atender():
+            """Cumprimentou: o que a pessoa disser em seguida já é com ele."""
+            nonlocal conversando, primeira, ate
+            if microfone and janela.ouvindo:
+                conversando = primeira = True
+                seguir()
+                ate = time.time() + CONVERSA_INICIAL
+
+        atender()
         while ativo:
             if microfone.stream.caiu() if microfone else time.monotonic() >= tentar_em:
                 religar()
@@ -7465,11 +7476,14 @@ def trabalhar(janela):
                 falar_do_relogio(relogio_errado)
                 relogio_errado = None
                 mostrar_barra("fim")
+                if primeira:
+                    atender()
             if acordou:
                 acordou = False
                 if ler_ajustes().get("bom_dia", True) and ultimo_bom_dia != datetime.date.today():
                     dar_bom_dia()
                     mostrar_barra("fim")
+                    atender()
             conferir_desligamento()
             if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
                 seguir()
@@ -7492,7 +7506,7 @@ def trabalhar(janela):
                 na_conversa = conversando and not pesquisador.etapa and time.time() < ate
                 pesquisador.seguindo = na_conversa
                 if ate and not na_conversa:
-                    ate = 0
+                    ate, primeira = 0, False
                     mostrar_barra("fim")
                 if not na_conversa and not pesquisador.etapa and not (aguardando_musica and time.time() - som.desde < 15):
                     if som.devolver():
@@ -7537,7 +7551,7 @@ def trabalhar(janela):
                 elif aguardando_musica and frase:
                     comando = frase
                 elif na_conversa and frase and not eco(frase):
-                    comando, falado, continuando = completar(frase, anterior), True, True
+                    comando, falado, continuando = completar(frase, anterior), True, not primeira
                 else:
                     if na_conversa:
                         mostrar_barra("continuar")
@@ -7564,7 +7578,7 @@ def trabalhar(janela):
                     not re.search(SEM_CONVERSA, comando) or bool(re.search(r"\b" + TIPOS + r"\b", comando)))
                 ate, anterior = 0, comando
                 pesquisador.seguindo = False
-                if quer_encerrar(comando) or (continuando and not aguardando_musica and ENCERRAR.fullmatch(comando)):
+                if quer_encerrar(comando) or ((continuando or primeira) and not aguardando_musica and ENCERRAR.fullmatch(comando)):
                     encerrar_conversa()
                     conversando, anterior = False, ""
                 elif falado and not aguardando_musica and AGRADECER.fullmatch(comando):
@@ -7579,6 +7593,7 @@ def trabalhar(janela):
                     elif modo_ligado:
                         conversando = False
                     modo_ligado = False
+                primeira = False
                 if not pesquisador.etapa:
                     mostrar_barra("fim")
                     if ativo and conversando and not aguardando_musica and pesquisador.prontas.empty():
