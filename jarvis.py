@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import socket
+import ssl
 import threading
 import time
 import tkinter as tk
@@ -272,6 +273,9 @@ def falar(texto, na_barra=True, escrever=True, tom="normal", pessoal=False, de_f
         registrar("Jarvis", texto)
     if na_barra:
         mostrar_barra("fala", texto)
+    if pelo_celular():
+        celular.responder()  # vai por escrito para o celular; o PC não fala
+        return
     falar_neural(texto, tom, pessoal)
 
 
@@ -2773,7 +2777,7 @@ ASSUNTOS = (
     ("Jogos e sorteios", ("ganhei", "perdi", "como está o placar", "inicia o cronômetro", "cara ou coroa", "joga um dado", "escolhe entre (isso) e (aquilo)")),
     ("Contas, datas e notícias", ("quanto é (conta)", "quantos dias faltam para (data)", "que horas são", "previsão do tempo", "notícias", "cotação do dólar")),
     ("Computador", ("volume (número)", "brilho em (número)", "grava a tela", "abaixa o (programa)", "como está o PC", "testa a internet", "olha a minha tela e diagnostica o erro", "por que o (jogo) fechou", "tira um print", "bloqueia o PC",
-                    "desliga o computador", "desliga o computador quando o jogo fechar", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows")),
+                    "desliga o computador", "desliga o computador quando o jogo fechar", "esvazia a lixeira", "confere o relógio", "inicia junto com o Windows", "configurar telegram")),
     ("Voz", ("coloca a voz do Animado", "coloca a voz do Grave", "coloca a voz do coroa", "menos eco", "mais eco", "tira o eco", "fala mais devagar", "fala mais rápido", "configurar voz")),
     ("Memória e dados", ("lembra que (algo sobre você)", "o que você sabe sobre mim", "esquece que (algo)", "aprende que (palavra) quer dizer (sentido)", "esquece a palavra (palavra)", "meu dicionário", "faz uma cópia dos meus dados")))
 DICAS = ("Com som alto, aperte Ctrl + Alt + J em vez de dizer meu nome.", "Depois da resposta, continue falando sem dizer meu nome.", "Dá para pedir duas coisas juntas: abre a Steam e toca um rock.")
@@ -3107,7 +3111,7 @@ class Pesquisador:
         self.parar()
         guardada = None if de_novo or diagnostico or self.continuando or memorias_para(pergunta) else self.no_cache(pergunta)
         if guardada:
-            self.entregar({**guardada, "cache": True})
+            self.entregar({**guardada, "cache": True}, pelo_celular())
             return
         contexto = [{"pergunta": item.get("entendido") or item["pergunta"],
                      "resposta": item["texto"] + (f"\n(Segredo que você escolheu e não contou: {item['segredo']})" if item.get("segredo") else "")} for item in self.sessao
@@ -3115,7 +3119,7 @@ class Pesquisador:
         with self.trava:
             self.numero += 1
             numero, self.etapa = self.numero, "Analisando o erro..." if diagnostico else "Pensando..."
-        threading.Thread(target=self.rodar, args=(numero, pergunta, contexto, diagnostico), daemon=True).start()
+        threading.Thread(target=self.rodar, args=(numero, pergunta, contexto, diagnostico, pelo_celular()), daemon=True).start()
 
     @staticmethod
     def normal(pergunta):
@@ -3232,7 +3236,7 @@ class Pesquisador:
         conversa = " ".join([pergunta] + [item["pergunta"] for item in contexto[-2:]]).lower()
         return minha_cidade() if re.search(PERTO, conversa) else ""
 
-    def rodar(self, numero, pergunta, contexto, diagnostico=None):
+    def rodar(self, numero, pergunta, contexto, diagnostico=None, remoto=False):
         comeco, entregue, erro = time.time(), False, None
         # Resposta que usa as memórias ou a tela do usuário é pessoal: a voz não passa pela Fish Audio
         lembradas = memorias_para(pergunta, contexto)
@@ -3249,7 +3253,7 @@ class Pesquisador:
                     self.etapa = recado["texto"]
                     mostrar_barra("pensando", recado["texto"])
                 elif recado["tipo"] == "comeco":
-                    if locutor:
+                    if locutor and not remoto:
                         locutor.preparar(para_falar(recado["resumo"]), pessoal=pessoal)
                 elif recado["tipo"] == "aviso":
                     print(recado["texto"])
@@ -3273,7 +3277,7 @@ class Pesquisador:
                         self.etapa = self.trabalho = None
                     if recado.get("entendido"):
                         self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), recado["entendido"])})
-                    self.prontas.put({"fazer": recado["fazer"], "pergunta": pergunta, "resposta": recado.get("texto")})
+                    self.prontas.put({"fazer": recado["fazer"], "pergunta": pergunta, "resposta": recado.get("texto"), "remoto": remoto})
                     return
                 elif recado["tipo"] == "resposta":
                     # Entrega já: fechar o navegador e limpar os arquivos pode levar uns segundos
@@ -3289,7 +3293,7 @@ class Pesquisador:
                     if entendido:
                         self.janela.fila_tela.put({"corrigir": (arrumar(pergunta), entendido)})
                         item["entendido"] = entendido
-                    self.entregar(item)
+                    self.entregar(item, remoto)
                     with TRAVA:
                         try:
                             salvar_historico(ler_historico() + [item])
@@ -3302,20 +3306,22 @@ class Pesquisador:
                 return
             self.etapa = self.trabalho = None
         if not entregue:
-            self.prontas.put({"erro": erro or "A pesquisa foi encerrada sem resposta. Tente de novo."})
+            self.prontas.put({"erro": erro or "A pesquisa foi encerrada sem resposta. Tente de novo.", "remoto": remoto})
 
-    def entregar(self, item):
+    def entregar(self, item, remoto=False):
         self.sessao = (self.sessao + [{**item, "quando": time.time()}])[-10:]
-        if locutor:
+        if locutor and not remoto:
             if not locutor.ja_preparada(para_falar(item["resumo"])):
                 locutor.preparar(para_falar(item["resumo"]), pessoal=bool(item.get("pessoal")))  # a voz já vai sendo gerada enquanto o microfone termina de escutar
-        self.prontas.put(item)
+        self.prontas.put({**item, "remoto": remoto})
 
     def falar_prontas(self):
         """Chamada pelo ciclo de voz, para duas falas nunca se misturarem. Devolve se falou alguma coisa."""
         falou = False
         while not self.prontas.empty():
             item, falou = self.prontas.get(), True
+            origem.celular = item.get("remoto", False)
+            celular.quieto, antes = True, perguntas_abertas()
             if "erro" in item:
                 falar(item["erro"], tom="alerta")
             elif "fazer" in item:
@@ -3324,6 +3330,9 @@ class Pesquisador:
                     falar(para_falar(item["resposta"]))
             else:
                 self.mostrar_falando(item)
+            if pelo_celular():
+                terminar_pedido(antes)
+                origem.celular = False
             mostrar_barra("fim")
         return falou
 
@@ -3369,6 +3378,11 @@ class Pesquisador:
             if uma_vez.acquire(blocking=False):
                 self.janela.fila_tela.put({"pesquisa": item})
                 mostrar_barra("pesquisa", item)
+        if pelo_celular():
+            mostrar()
+            fontes = [f"[{i}] {fonte['titulo'][:90]}\n{fonte['link']}" for i, fonte in enumerate(item.get("fontes") or [], 1)]
+            celular.mandar(item["texto"], "\n\nFontes:\n" + "\n".join(fontes) if fontes else "")
+            return
         if not (locutor and locutor.ligada):
             mostrar()
             return
@@ -3596,6 +3610,9 @@ def comando_de_pesquisa(comando):
     if re.search(r"\bconfigur\w+ (?:a )?(?:pesquisa|ia|inteligência)\b", comando):
         pesquisador.janela.fila_tela.put({"abrir": "configurar"})
         falar("Abri a configuração da pesquisa.")
+    elif re.search(r"\b(?:configur|conect|lig)\w* (?:o |no |com o )?(?:jarvis (?:no|ao|com o) )?(?:telegram|celular)$", comando):
+        pesquisador.janela.fila_tela.put({"abrir": "celular"})
+        falar("Abri a configuração do celular.")
     elif (re.search(r"\b(?:par[ae]r?|cancel\w+|interromp\w+) (?:a |essa |esta )?pesquisa\b", comando)
           or (pesquisador.etapa and re.fullmatch(r"par[ae]r?|cancel(?:a|ar|e)|interromp\w+|deixa(?: pra lá)?", comando))):
         falar("Pesquisa interrompida." if pesquisador.parar() else "Nenhuma pesquisa em andamento.")
@@ -3921,11 +3938,16 @@ def tirar_print():
     limite = time.time() + 4
     while time.time() < limite and not ver() - antes:
         time.sleep(0.1)
-    falar("Print salvo na pasta Capturas de Tela, em Imagens." if ver() - antes else "Não consegui tirar o print.")
+    novos = ver() - antes
+    falar("Print salvo na pasta Capturas de Tela, em Imagens." if novos else "Não consegui tirar o print.")
+    if novos and pelo_celular():
+        time.sleep(0.5)  # o Windows ainda pode estar terminando de gravar
+        celular.mandar_foto(os.path.join(pasta, max(novos)))
 
 
 def desligar_computador(acao):
     """Sem forçar: se houver algo sem salvar, o Windows segura e pergunta."""
+    celular.esperar_envio()
     if acao == "suspender":
         ctypes.windll.PowrProf.SetSuspendState(False, False, False)
     else:
@@ -6154,6 +6176,9 @@ def executar_um(comando):
         mostrar_barra("hora")
         falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
     elif re.search(r"\b(sair|desligar|tchau)\b", comando) and not re.search(r"\bnão\b", comando):
+        if pelo_celular():  # fechado, ele não teria como ser aberto de longe
+            falar("Se eu fechar, você perde o acesso pelo celular, então continuo aberto. Para desligar o PC, mande: desliga o computador.")
+            return True
         falar("Até logo, senhor.")
         return False
     elif pesquisador and pesquisador.configurada():
@@ -6163,6 +6188,245 @@ def executar_um(comando):
         if pesquisador and re.search(PERGUNTA, comando):
             print('(Para eu pesquisar e responder perguntas, diga "configurar pesquisa".)')
     return True
+
+
+# ---------- Conversar pelo celular (bot do Telegram) ----------
+CREDENCIAL_CELULAR = "Jarvis/Telegram"  # no Gerenciador de Credenciais: o código do bot e, como usuário, o número da conta do dono
+CODIGO_DO_BOT = re.compile(r"\d{5,}:[\w-]{30,}", re.ASCII)
+AJUDA_CELULAR = ("Mande o pedido como se estivesse falando comigo. Por exemplo:\n\nabre a Steam\ntoca Queen\nvolume 30\ntira um print\ncomo está o PC\n"
+                 "desliga o computador\n\nPara falar em vez de escrever, use o microfone do teclado do celular. Para ver tudo, mande: ajuda")
+origem = threading.local()  # de onde veio o pedido que esta parte do programa está atendendo
+
+
+class DoCelular(str):
+    """Um pedido que chegou pelo Telegram: a resposta volta para lá, e o PC fica calado."""
+
+
+def pelo_celular():
+    return getattr(origem, "celular", False)
+
+
+def perguntas_abertas():
+    return esperando_sim, esperando_tela, esperando_tarefa, montando_modo
+
+
+def terminar_pedido(antes):
+    """Fecha um pedido do celular: manda o que faltou e dá 3 minutos para responder o que ele acabou de perguntar.
+    O que já estava em aberto antes não ganha tempo: um "sim" atrasado não pode valer para uma pergunta esquecida."""
+    global esperando_sim, esperando_tela, esperando_tarefa, montando_modo
+    ate = time.time() + 180
+    esperando_sim, esperando_tela, esperando_tarefa, montando_modo = (
+        (*agora[:-1], ate) if agora and agora is not velha else agora for agora, velha in zip(perguntas_abertas(), antes))
+    celular.responder()
+    if celular.quieto and not pesquisador.etapa and pesquisador.prontas.empty():
+        celular.mandar("Feito.")  # volume, pausa...: no PC o resultado já se ouve
+
+
+class Celular:
+    """Recebe os pedidos e manda as respostas. Só obedece a uma conta do Telegram: a que mandou o código mostrado na janela."""
+    ATRASO = 120    # segundos; pedido mais velho que isso chegou com o PC desligado e não é executado
+    VALIDADE = 900  # segundos para mandar o código
+    TENTATIVAS = 10
+
+    def __init__(self):
+        self.janela, self.token, self.dono = None, "", 0
+        self.codigo, self.codigo_ate, self.erradas = "", 0, 0
+        self.problema = ""
+        self.vez = 0               # ao ligar de novo ou desligar, quem escutava antes para
+        self.notas = []            # o que foi escrito desde a última mensagem
+        self.quieto = True         # o pedido atual ainda não teve resposta
+        self.saida = queue.Queue()
+        self.mandando = None
+
+    # ----- Ligar e desligar -----
+    def carregar(self):
+        """Ao abrir o Jarvis: só liga se já houver um bot e um dono."""
+        try:
+            guardado = win32cred.CredRead(CREDENCIAL_CELULAR, win32cred.CRED_TYPE_GENERIC)
+            token, dono = guardado["CredentialBlob"].decode("utf-16-le").strip(), guardado["UserName"] or ""
+        except (pywintypes.error, UnicodeDecodeError):
+            return
+        if CODIGO_DO_BOT.fullmatch(token) and re.fullmatch(r"[0-9]+", dono):
+            self.token, self.dono = token, int(dono)
+            self.ligar()
+
+    def guardar(self):
+        win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": CREDENCIAL_CELULAR, "UserName": str(self.dono),
+                             "CredentialBlob": self.token, "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE})
+
+    def ligar(self):
+        self.vez += 1
+        self.problema = ""
+        if not self.mandando:
+            self.mandando = threading.Thread(target=self.mandar_tudo, daemon=True)
+            self.mandando.start()
+        threading.Thread(target=self.escutar, args=(self.vez,), daemon=True).start()
+
+    def conectar(self, token):
+        """Troca de bot: confere o código do bot e passa a esperar o dono. Devolve o @ do bot."""
+        if not CODIGO_DO_BOT.fullmatch(token):
+            raise ValueError("Esse código não parece o do BotFather. Copie a linha inteira, com os números e os dois-pontos.")
+        bot, _ = self.chamar("getMe", token=token)
+        self.vez += 1
+        self.token, self.dono = token, 0
+        self.codigo, self.codigo_ate, self.erradas = f"{secrets.randbelow(10 ** 8):08d}", time.time() + self.VALIDADE, 0
+        self.ligar()
+        return bot["username"]
+
+    def desligar(self):
+        self.vez += 1
+        self.token, self.dono, self.codigo, self.problema = "", 0, "", ""
+        try:
+            win32cred.CredDelete(CREDENCIAL_CELULAR, win32cred.CRED_TYPE_GENERIC)
+        except pywintypes.error:
+            pass
+
+    # ----- Conversa com o Telegram -----
+    def chamar(self, metodo, dados=None, foto=None, espera=20, token=None):
+        """Devolve a resposta e a hora do servidor, que vale mesmo com o relógio do PC errado."""
+        dados = dados or {}
+        if foto:
+            divisa = uuid.uuid4().hex
+            with open(foto, "rb") as arquivo:
+                imagem = arquivo.read()
+            campo = "photo" if metodo == "sendPhoto" else "document"
+            corpo = "".join(f'--{divisa}\r\nContent-Disposition: form-data; name="{nome}"\r\n\r\n{valor}\r\n' for nome, valor in dados.items()).encode()
+            corpo += f'--{divisa}\r\nContent-Disposition: form-data; name="{campo}"; filename="print.png"\r\nContent-Type: image/png\r\n\r\n'.encode()
+            corpo, tipo = corpo + imagem + f"\r\n--{divisa}--\r\n".encode(), f"multipart/form-data; boundary={divisa}"
+        else:
+            corpo, tipo = json.dumps(dados).encode(), "application/json"
+        pedido = urllib.request.Request(f"https://api.telegram.org/bot{token or self.token}/{metodo}", data=corpo, headers={"Content-Type": tipo})
+        try:
+            resposta = urllib.request.urlopen(pedido, timeout=espera)
+        except urllib.error.URLError as erro:
+            if not isinstance(erro.reason, ssl.SSLCertVerificationError):
+                raise
+            # O Windows só baixa um certificado raiz quando um programa dele precisa; o Python não pede. O curl do Windows pede.
+            subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "curl.exe"), "-s", "-m", "15", "-o", "NUL", "https://api.telegram.org/"],
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            resposta = urllib.request.urlopen(pedido, timeout=espera)  # a conferência continua valendo: se não bater, falha de novo
+        with resposta:
+            try:
+                agora = parsedate_to_datetime(resposta.headers["Date"]).timestamp()
+            except (TypeError, ValueError):
+                agora = time.time()
+            return json.load(resposta)["result"], agora
+
+    def escutar(self, vez):
+        proxima, pausa = 0, 2
+        while vez == self.vez:
+            try:
+                novas, agora = self.chamar("getUpdates", {"offset": proxima, "timeout": 50, "allowed_updates": ["message"]}, espera=65)
+                pausa = 2
+            except Exception as erro:  # sem internet, o PC acordou agora...: tenta de novo, cada vez com mais calma
+                if vez != self.vez:
+                    return
+                if getattr(erro, "code", 0) in (401, 404):
+                    self.problema = "O Telegram não aceita mais o código do bot. Crie outro no BotFather e cole aqui."
+                    print("(O Telegram recusou o código do bot. Abra Ajustes, Jarvis no celular.)")
+                    return
+                time.sleep(pausa)
+                pausa = min(pausa * 2, 60)
+                continue
+            atrasadas = 0
+            for nova in novas:
+                if vez != self.vez:
+                    return
+                proxima = nova["update_id"] + 1  # a próxima chamada confirma: o mesmo pedido nunca é executado duas vezes
+                try:
+                    atrasadas += self.tratar(nova.get("message") or {}, agora) == "atrasada"
+                except Exception as erro:
+                    print(f"(Não entendi uma mensagem do Telegram: {type(erro).__name__}.)")
+            if atrasadas:
+                self.mandar("Essa mensagem chegou" if atrasadas == 1 else f"Essas {atrasadas} mensagens chegaram", " enquanto eu estava desligado ou sem internet, e não fiz nada. Se ainda quiser, mande de novo.")
+
+    def tratar(self, mensagem, agora):
+        quem, texto = (mensagem.get("from") or {}).get("id"), " ".join(mensagem.get("text", "").split())
+        if not quem or mensagem["chat"]["type"] != "private":
+            return None
+        if not self.dono:
+            self.conferir_codigo(quem, texto)
+            return None
+        if quem != self.dono:
+            return None  # nem responde: quem não é o dono não fica sabendo de nada
+        if agora - mensagem["date"] > self.ATRASO:
+            return "atrasada"
+        if not texto:
+            self.mandar("Por aqui eu só entendo texto. Para falar, use o microfone do teclado do celular.")
+        elif re.fullmatch(r"/(?:start|help|ajuda)\b.*", texto, re.I):
+            self.mandar(AJUDA_CELULAR)
+        else:
+            pedido = re.sub(r"^jarvis\b[, ]*", "", texto.lower().lstrip("/")).strip(" .!?,")  # o teclado do celular põe pontuação que a voz não tem
+            if not pedido:
+                self.mandar("Pois não?")
+                return None
+            self.saida.put(("sendChatAction", {"chat_id": self.dono, "action": "typing"}, None))
+            print(f"Você: {pedido}")
+            self.janela.enviar(DoCelular(pedido))
+        return None
+
+    def conferir_codigo(self, quem, texto):
+        if not self.codigo or time.time() > self.codigo_ate:
+            return
+        if not secrets.compare_digest(re.sub(r"^/start ", "", texto).encode(), self.codigo.encode()):
+            self.erradas += texto != "/start"
+            if self.erradas >= self.TENTATIVAS:
+                self.codigo, self.problema = "", "Muitos códigos errados. Clique em Salvar e testar para gerar outro."
+            return
+        self.dono, self.codigo = quem, ""
+        try:
+            self.guardar()
+        except pywintypes.error:
+            self.problema = "Funciona agora, mas o Windows não deixou guardar: ao reabrir o Jarvis, será preciso ligar de novo."
+        self.mandar("Pronto, agora só obedeço a esta conta.\n\n" + AJUDA_CELULAR)
+
+    # ----- Respostas -----
+    def mandar(self, *partes):
+        texto = "".join(partes).strip()
+        self.quieto = self.quieto and not texto
+        while texto and self.dono:
+            corte = len(texto) if len(texto) <= 4000 else max(texto.rfind("\n", 1, 4000), texto.rfind(" ", 1, 4000))
+            corte = corte if corte > 0 else 4000
+            self.saida.put(("sendMessage", {"chat_id": self.dono, "text": texto[:corte], "link_preview_options": {"is_disabled": True}}, None))
+            texto = texto[corte:].strip()
+
+    def mandar_foto(self, caminho):
+        self.saida.put(("sendPhoto", {"chat_id": self.dono}, caminho))
+
+    def anotar(self, texto):
+        """Recebe o que o pedido escreve na janela, menos os recados técnicos."""
+        if texto.strip() and not texto.startswith(("(", "Erro", "Você: ")):
+            self.notas.append(texto.removeprefix("JARVIS: ").strip())
+
+    def responder(self):
+        notas, self.notas = self.notas, []
+        self.mandar("\n\n".join(notas))
+
+    def mandar_tudo(self):
+        while True:
+            metodo, dados, foto = self.saida.get()
+            for tentativa in range(4):
+                try:
+                    self.chamar(metodo, dados, foto, espera=60 if foto else 20)
+                    break
+                except Exception as erro:
+                    codigo = getattr(erro, "code", 0)
+                    if metodo == "sendPhoto" and codigo in (400, 413):
+                        metodo = "sendDocument"  # grande demais para foto: vai como arquivo
+                    elif metodo == "sendChatAction" or codigo in (400, 401, 403, 404) or isinstance(erro, FileNotFoundError):
+                        break
+                    else:
+                        time.sleep(3 * (tentativa + 1))
+            self.saida.task_done()
+
+    def esperar_envio(self, limite=4):
+        """Antes de desligar ou suspender: a resposta sai primeiro."""
+        fim = time.time() + limite
+        while self.saida.unfinished_tasks and time.time() < fim:
+            time.sleep(0.05)
+
+
+celular = Celular()
 
 
 # ---------- Janela ----------
@@ -7356,7 +7620,7 @@ class Janela:
                 ("Minhas coisas", fazer(
                     ("Tarefas", "minhas tarefas"), ("Alarmes e lembretes", "meus lembretes"), ("Lista de compras", "minha lista de compras"), ("Placar das partidas", "como está o placar"), ("Modos", "meus modos"), None,
                     ("O que ele lembra de mim", "minhas memórias"), ("Histórico de pesquisas", "histórico"), ("Guardar uma cópia dos dados", "faz uma cópia dos meus dados"))), None,
-                ("Repetir a última fala", lambda: self.enviar("repete")), ("Pesquisa inteligente...", self.configurar),
+                ("Repetir a última fala", lambda: self.enviar("repete")), ("Pesquisa inteligente...", self.configurar), ("Jarvis no celular...", self.configurar_celular),
                 ("Abrir junto com o Windows", lambda: self.pedir("não inicia mais junto com o windows" if inicia_junto() else "inicia junto com o windows"), inicia_junto()))
 
     def opcoes_ajuda(self):
@@ -7593,6 +7857,8 @@ class Janela:
 
     # write e flush fazem os print() aparecerem na janela
     def write(self, texto):
+        if pelo_celular():
+            celular.anotar(texto)
         self.fila_tela.put(texto)
 
     def flush(self):
@@ -7669,7 +7935,7 @@ class Janela:
                             self.conversa_velha = True
                             break
                 elif "abrir" in item:
-                    self.configurar_voz() if item["abrir"] == "voz" else self.configurar()
+                    {"voz": self.configurar_voz, "celular": self.configurar_celular}.get(item["abrir"], self.configurar)()
                 else:
                     self.mensagens.append(next(iter(item.items())))
                     self.conversa_velha = True
@@ -7862,6 +8128,90 @@ class Janela:
 
         Botao(topo, "Salvar e testar", salvar, cor=AZUL, letra=FUNDO).pack(anchor="e", pady=(8, 0))
         gemini.focus_set()
+        return topo
+
+    def configurar_celular(self):
+        """Liga o Jarvis a um bot do Telegram. O código do bot vai para o cofre do Windows, nunca para um arquivo."""
+        self.mostrar()
+        topo = tk.Toplevel(self.raiz, bg=FUNDO, padx=24, pady=20)
+        topo.title("Jarvis no celular")
+        titulo_escuro(topo)
+        topo.transient(self.raiz)
+        topo.resizable(False, False)
+
+        def escrever(texto, cor=TEXTO, tamanho=10, estilo="normal", espaco=(0, 6)):
+            rotulo = tk.Label(topo, text=texto, fg=cor, bg=FUNDO, font=("Segoe UI", tamanho, estilo), justify="left", anchor="w", wraplength=430)
+            rotulo.pack(fill="x", pady=espaco)
+            return rotulo
+
+        escrever("Jarvis no celular", tamanho=14, estilo="bold")
+        escrever("Mande pedidos pelo Telegram, de qualquer lugar. É grátis. O PC precisa estar ligado, com o Jarvis aberto.")
+        escrever("1. Crie o seu bot", AZUL, 10, "bold", (10, 2))
+        escrever("No Telegram, abra o BotFather, mande /newbot e escolha um nome e um usuário que termine em bot. Ele responde com um código "
+                 "comprido, com números, dois-pontos e letras.", APAGADO, 9)
+        Botao(topo, "Abrir o BotFather", lambda: webbrowser.open("https://t.me/BotFather")).pack(anchor="w")
+        escrever("2. Cole o código do bot aqui", AZUL, 10, "bold", (12, 2))
+        escrever("Ele vale como uma senha: não mostre para ninguém.", APAGADO, 9)
+        entrada = tk.Entry(topo, show="•", width=38, bg=PAINEL, fg=TEXTO, insertbackground=AZUL, relief="flat", font=("Segoe UI", 11))
+        entrada.pack(fill="x", ipady=6)
+        escrever("3. Mostre qual é a sua conta", AZUL, 10, "bold", (12, 2))
+        situacao = escrever("Depois de salvar, aparece aqui um número para você mandar ao bot. Só a conta que mandar esse número vai ser obedecida.", APAGADO, 9)
+        escrever("As mensagens passam pelos servidores do Telegram. Não mande senhas por lá.", APAGADO, 9, espaco=(8, 4))
+        resultado = queue.Queue()
+
+        def dizer(texto, cor=TEXTO, grande=False):
+            situacao.config(text=texto, fg=cor, font=("Segoe UI", 12 if grande else 10, "bold" if grande else "normal"))
+
+        def testar(token):
+            try:
+                resultado.put((celular.conectar(token), ""))
+            except ValueError as erro:
+                resultado.put(("", str(erro)))
+            except Exception as erro:
+                resultado.put(("", "O Telegram não aceitou esse código. Copie de novo no BotFather." if getattr(erro, "code", 0) in (401, 404)
+                               else "Não consegui falar com o Telegram. Confira a internet."))
+
+        def esperar(nome=""):
+            if not topo.winfo_exists():
+                return
+            if not nome:
+                try:
+                    nome, erro = resultado.get_nowait()
+                except queue.Empty:
+                    topo.after(150, esperar)
+                    return
+                if erro:
+                    dizer(erro, "#ffb4a8")
+                    return
+                entrada.delete(0, "end")
+                dizer(f"No celular, abra @{nome} no Telegram, toque em Começar e mande este número:\n{celular.codigo}", AZUL, True)
+            if celular.dono:
+                dizer(celular.problema or "Tudo certo! Já pode mandar pedidos pelo celular.", "#ffb4a8" if celular.problema else "#3ddc97")
+            elif celular.problema or time.time() > celular.codigo_ate:
+                dizer(celular.problema or "O número venceu. Cole o código do bot e salve de novo.", "#ffb4a8")
+            else:
+                topo.after(300, esperar, nome)
+
+        def salvar():
+            token = entrada.get().strip()
+            if not token:
+                dizer("Cole o código do bot primeiro.", "#ffb4a8")
+                return
+            dizer("Testando...", AZUL)
+            threading.Thread(target=testar, args=(token,), daemon=True).start()
+            esperar()
+
+        def desligar():
+            celular.desligar()
+            dizer("Desligado. O Jarvis não recebe mais pedidos pelo celular.")
+
+        if celular.dono:
+            dizer(celular.problema or "O celular já está ligado. Para trocar de bot ou de conta, cole um código novo.", "#ffb4a8" if celular.problema else "#3ddc97")
+        linha = tk.Frame(topo, bg=FUNDO)
+        linha.pack(fill="x", pady=(8, 0))
+        Botao(linha, "Salvar e testar", salvar, cor=AZUL, letra=FUNDO).pack(side="right")
+        Botao(linha, "Desligar do celular", desligar).pack(side="left")
+        entrada.focus_set()
         return topo
 
     def configurar_voz(self):
@@ -8225,9 +8575,10 @@ def trabalhar(janela):
                 seguir()
             if pesquisador.ignorou:
                 pesquisador.ignorou = conversando = False
-            falado = continuando = False
+            falado = continuando = origem.celular = False
             try:
                 comando = janela.fila_comandos.get_nowait()
+                origem.celular = isinstance(comando, DoCelular)  # volta a ser False na próxima volta
             except queue.Empty:
                 if not (microfone and janela.ouvindo):
                     som.devolver()
@@ -8317,14 +8668,24 @@ def trabalhar(janela):
                 if quer_encerrar(comando) or ((continuando or primeira) and not aguardando_musica and ENCERRAR.fullmatch(comando)):
                     encerrar_conversa()
                     conversando, anterior = False, ""
-                elif falado and not aguardando_musica and AGRADECER.fullmatch(comando):
+                elif (falado or pelo_celular()) and not aguardando_musica and AGRADECER.fullmatch(comando):
                     esquecer_confirmacao()
                     falar("Às ordens, senhor.")
                     conversando = False
                 else:
                     global modo_ligado
-                    ativo = executar(comando)
-                    if montando_modo or esperando_sim or esperando_tela or esperando_tarefa:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
+                    celular.quieto, antes = True, perguntas_abertas()
+                    try:
+                        ativo = executar(comando)
+                    except Exception as erro:
+                        if not pelo_celular():
+                            raise
+                        print(f"Erro: {erro}")  # longe do PC não dá para reabrir o Jarvis: ele continua de pé
+                        falar("Deu um erro nesse pedido, e não consegui fazer.")
+                    if pelo_celular():
+                        terminar_pedido(antes)
+                        conversando = False  # a resposta vem pelo celular, e não pelo microfone
+                    elif montando_modo or esperando_sim or esperando_tela or esperando_tarefa:  # ele perguntou alguma coisa: escuta a resposta sem precisar do nome
                         conversando = falado or bool(microfone and janela.ouvindo)
                     elif modo_ligado:
                         conversando = False
@@ -8370,6 +8731,8 @@ def main():
     try:
         threading.Thread(target=trabalhar, args=(janela,), daemon=True).start()
         threading.Thread(target=manter_clima, args=(janela,), daemon=True).start()
+        celular.janela = janela
+        celular.carregar()
         janela.atualizar()
         janela.raiz.mainloop()
     finally:
