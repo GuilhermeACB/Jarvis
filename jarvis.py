@@ -467,6 +467,7 @@ class Escuta:
     GUARDAR = 12    # segundos, no máximo, esperando para serem ouvidos
     COMECO = 0.5    # segundos devolvidos quando a escuta recomeça, para não cortar a primeira sílaba
     MUDO = 4        # segundos sem chegar som nenhum, nem silêncio: o aparelho foi desconectado
+    atual = None    # a escuta ligada agora, para a onda de voz da barra
 
     def __init__(self, microfone, gravar):
         self.original, self.gravar = microfone.stream, gravar
@@ -476,6 +477,8 @@ class Escuta:
         self.lidos = collections.deque(maxlen=int(self.COMECO * por_segundo))
         self.niveis = collections.deque(maxlen=int(8 * por_segundo))  # volume dos últimos 8 segundos
         self.aviso, self.aberta, self.erro, self.ceder = threading.Condition(), True, None, None
+        self.ultimo = 0, 0.0  # volume do último pedaço de som e quando ele chegou
+        Escuta.atual = self
         self.aparelho, self.conferido = microfone_padrao(), time.monotonic()
         self.tarefa = threading.Thread(target=self.capturar, daemon=True)
         self.tarefa.start()
@@ -491,6 +494,7 @@ class Escuta:
                     if self.gravar():
                         self.fila.append(som)
                         self.niveis.append(audioop.rms(som, self.largura))
+                        self.ultimo = self.niveis[-1], time.monotonic()
                     else:
                         self.fila.clear()
                         self.lidos.clear()
@@ -567,6 +571,14 @@ class Escuta:
         with self.aviso:
             niveis = sorted(self.niveis)
         return max(45, niveis[len(niveis) // 4] * 1.9) if len(niveis) > 10 else None
+
+    def forca(self):
+        """Força da voz agora, de 0 (só o ruído do lugar) a 1, para a animação."""
+        volume, quando = self.ultimo
+        if not self.aberta or time.monotonic() - quando > 0.25:
+            return 0.0
+        vezes = volume / (self.limite() or 300)
+        return min(1.0, 0.25 + math.log(vezes) / 3) if vezes > 1 else 0.0
 
     def close(self):
         self.aberta = False
@@ -6485,21 +6497,165 @@ def abrir_menu(botao, itens):
     menu.tk_popup(botao.winfo_rootx(), botao.winfo_rooty() + botao.winfo_height() + 4)
 
 
+class Halo:
+    """Janela por trás da barra, com transparência de verdade: bordas lisas, sombra, brilho e a luz que corre no contorno.
+    O tkinter só sabe deixar um ponto todo visível ou todo invisível, por isso ela é desenhada direto pelo Windows."""
+    SOBRA = 26  # espaço em volta da barra para o brilho
+
+    def __init__(self):
+        if not Suave.gdi:
+            Suave.iniciar()
+        # Cópias só desta classe: os tipos declarados aqui não mudam as chamadas do resto do programa
+        self.g, self.gdi32, self.user32 = ctypes.WinDLL("gdiplus"), ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+        ponteiro, inteiro = ctypes.c_void_p, ctypes.c_int
+        for funcao, volta, tipos in (
+                (self.gdi32.CreateCompatibleDC, ponteiro, [ponteiro]),
+                (self.gdi32.CreateDIBSection, ponteiro, [ponteiro, ponteiro, ctypes.c_uint, ponteiro, ponteiro, ctypes.c_uint]),
+                (self.gdi32.SelectObject, ponteiro, [ponteiro, ponteiro]), (self.gdi32.DeleteObject, inteiro, [ponteiro]),
+                (self.gdi32.DeleteDC, inteiro, [ponteiro]),
+                (self.user32.UpdateLayeredWindow, inteiro, [ponteiro, ponteiro, ponteiro, ponteiro, ponteiro, ponteiro,
+                                                            ctypes.c_uint, ponteiro, ctypes.c_uint])):
+            funcao.restype, funcao.argtypes = volta, tipos
+        estilo = (win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW
+                  | 0x08000000)  # o último: nunca rouba o foco
+        self.janela = win32gui.CreateWindowEx(estilo, "Static", "", win32con.WS_POPUP, 0, 0, 1, 1, 0, 0, 0, None)
+        self.dc = self.gdi32.CreateCompatibleDC(None)
+        self.tamanho, self.mapa, self.antigo, self.visivel = None, None, None, False
+
+    def preparar(self, largura, altura):
+        """Memória da imagem; só é refeita quando o tamanho muda."""
+        if self.tamanho == (largura, altura):
+            return
+        self.soltar()
+        cabecalho = struct.pack("<IiiHHIIiiII", 40, largura, -altura, 1, 32, 0, 0, 0, 0, 0, 0)
+        self.pontos = ctypes.c_void_p()
+        self.mapa = self.gdi32.CreateDIBSection(self.dc, cabecalho, 0, ctypes.byref(self.pontos), None, 0)
+        if not self.mapa:
+            raise OSError("sem memória para o brilho da barra")
+        self.antigo = self.gdi32.SelectObject(self.dc, self.mapa)
+        self.tamanho = largura, altura
+
+    def soltar(self):
+        if self.mapa:
+            self.gdi32.SelectObject(self.dc, self.antigo)
+            self.gdi32.DeleteObject(self.mapa)
+        self.mapa = self.tamanho = None
+
+    def contorno(self, x, y, largura, altura, raio):
+        caminho, lado, real = ctypes.c_void_p(), 2 * raio, ctypes.c_float
+        self.g.GdipCreatePath(0, ctypes.byref(caminho))
+        for a, b, inicio in ((x, y, 180), (x + largura - lado, y, 270), (x + largura - lado, y + altura - lado, 0), (x, y + altura - lado, 90)):
+            self.g.GdipAddPathArc(caminho, real(a), real(b), real(lado), real(lado), real(inicio), real(90))
+        self.g.GdipClosePathFigure(caminho)
+        return caminho
+
+    def riscar(self, tela, caminho, espessura, cor, forca, luz=None):
+        """Contorna a barra. Com "luz" (x, y, alcance), a cor só aparece perto daquele ponto e some aos poucos."""
+        ref, real = ctypes.byref, ctypes.c_float
+        pena, pincel, roda = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        rgb = int(cor[1:], 16)
+        cheia = ctypes.c_uint(int(255 * max(0, min(1, forca))) << 24 | rgb)
+        if not luz:
+            self.g.GdipCreatePen1(cheia, real(espessura), 2, ref(pena))
+        else:
+            x, y, alcance = luz
+            self.g.GdipCreatePath(0, ref(roda))
+            self.g.GdipAddPathEllipse(roda, real(x - alcance), real(y - alcance), real(2 * alcance), real(2 * alcance))
+            self.g.GdipCreatePathGradientFromPath(roda, ref(pincel))
+            self.g.GdipSetPathGradientCenterColor(pincel, cheia)
+            self.g.GdipSetPathGradientSurroundColorsWithCount(pincel, ref(ctypes.c_uint(rgb)), ref(ctypes.c_int(1)))
+            self.g.GdipCreatePen2(pincel, real(espessura), 2, ref(pena))
+        self.g.GdipDrawPath(tela, pena, caminho)
+        self.g.GdipDeletePen(pena)
+        if luz:
+            self.g.GdipDeleteBrush(pincel)
+            self.g.GdipDeletePath(roda)
+
+    @staticmethod
+    def ponto(volta, largura, altura):
+        """Lugar da luz no contorno; "volta" vai de 0 a 1, no sentido do relógio."""
+        anda = volta % 1 * 2 * (largura + altura)
+        for x, y, dx, dy, lado in ((0, 0, 1, 0, largura), (largura, 0, 0, 1, altura), (largura, altura, -1, 0, largura), (0, altura, 0, -1, altura)):
+            if anda <= lado:
+                return x + dx * anda, y + dy * anda
+            anda -= lado
+        return 0, 0
+
+    def desenhar(self, acima, x, y, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0):
+        """"volta": onde está a luz (None: sem luz). "brilho": força do brilho em volta. "clarao": contorno todo aceso."""
+        m, ref, g = self.SOBRA, ctypes.byref, self.g
+        largura, altura = round(largura), round(altura)
+        total = largura + 2 * m, altura + 2 * m
+        self.preparar(*total)
+        ctypes.memset(self.pontos, 0, total[0] * total[1] * 4)
+        figura, tela = ctypes.c_void_p(), ctypes.c_void_p()
+        g.GdipCreateBitmapFromScan0(*total, total[0] * 4, 0xE200B, self.pontos, ref(figura))
+        g.GdipGetImageGraphicsContext(figura, ref(tela))
+        g.GdipSetSmoothingMode(tela, 4)
+        g.GdipSetPixelOffsetMode(tela, 4)
+        raio = max(1, min(raio, altura / 2, largura / 2))
+        sombra = self.contorno(m, m + 3, largura, altura, raio)
+        for espessura in (4, 9, 15, 22):
+            self.riscar(tela, sombra, espessura, "#000000", 0.08)
+        g.GdipDeletePath(sombra)
+        caminho = self.contorno(m, m, largura, altura, raio)
+        luz = None
+        if volta is not None:
+            a, b = self.ponto(volta, largura, altura)
+            luz = m + a, m + b, max(110, largura * 0.42)
+        for espessura, parte in ((5, 1), (11, 0.7), (18, 0.45), (26, 0.28), (35, 0.15)):  # mais fraco longe da borda
+            if brilho + clarao > 0.01:
+                self.riscar(tela, caminho, espessura, cor, parte * (0.05 * brilho + 0.13 * clarao))
+            if luz:
+                self.riscar(tela, caminho, espessura, cor, parte * (0.1 + 0.08 * brilho), luz)
+        pincel = ctypes.c_void_p()
+        g.GdipCreateSolidFill(ctypes.c_uint(0xFF000000 | int(FUNDO[1:], 16)), ref(pincel))
+        g.GdipFillPath(tela, pincel, caminho)
+        g.GdipDeleteBrush(pincel)
+        self.riscar(tela, caminho, 1.2, "#ffffff", 0.13)
+        if clarao > 0.01:
+            self.riscar(tela, caminho, 3, cor, clarao)
+        if luz:
+            self.riscar(tela, caminho, 2.4, "#f2fdff", 1, luz)
+        g.GdipDeletePath(caminho)
+        g.GdipDeleteGraphics(tela)
+        g.GdipDisposeImage(figura)
+        lugar, medida, origem = (ctypes.c_long * 2)(round(x) - m, round(y) - m), (ctypes.c_long * 2)(*total), (ctypes.c_long * 2)(0, 0)
+        mistura = (ctypes.c_ubyte * 4)(0, 0, 255, 1)
+        if not self.user32.UpdateLayeredWindow(self.janela, None, lugar, medida, self.dc, origem, 0, mistura, 2):
+            raise OSError("o Windows não desenhou o brilho da barra")
+        if not self.visivel:
+            self.visivel = True
+            win32gui.ShowWindow(self.janela, win32con.SW_SHOWNOACTIVATE)
+            # Logo atrás da barra, sem tirar o foco de ninguém
+            win32gui.SetWindowPos(self.janela, acima, 0, 0, 0, 0, win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+
+    def esconder(self):
+        if self.visivel:
+            self.visivel = False
+            win32gui.ShowWindow(self.janela, win32con.SW_HIDE)
+
+
 class Barra:
-    """Barra preta no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
-    LARGURA, ALTURA = 520, 360  # o maior cartão é o da ajuda
+    """Pílula preta flutuando no topo da tela: aparece quando o Jarvis é chamado e some sozinha."""
+    LARGURA, ALTURA = 640, 400  # o maior cartão é o da ajuda
+    DISTANCIA = 12              # espaço entre a pílula e o topo da tela
+    LINHA = 46                  # altura da pílula com uma linha de texto
+    RAIO = 23
+    LUZES = {"ouvindo": "#ff453a", "pensando": "#ffb340", "fala": "#3ddc97"}  # a bolinha ao lado do reator
+    PESOS = (0.6, 0.85, 1.0, 0.8, 0.55)                                          # altura de cada risco da onda de voz
     CARTOES = ("hora", "clima", "tarefas", "noticias", "lembrete", "ajuda", "pesquisa")  # os outros estados são uma linha de texto
     TRANSPARENTE = "#010203"
     CAIXA = "#13283c"
-    AVISO = 24  # altura da linha "pode continuar"
+    AVISO = 32  # altura da linha "pode continuar"
 
     def __init__(self, raiz, ao_clicar, ao_encerrar):
         self.topo = tk.Toplevel(raiz, bg=self.TRANSPARENTE)
         self.topo.withdraw()
         self.topo.overrideredirect(True)
         self.topo.attributes("-topmost", True, "-transparentcolor", self.TRANSPARENTE)
-        x = (self.topo.winfo_screenwidth() - self.LARGURA) // 2
-        self.topo.geometry(f"{self.LARGURA}x{self.ALTURA}+{x}+0")
+        self.x = (self.topo.winfo_screenwidth() - self.LARGURA) // 2
+        self.topo.geometry(f"{self.LARGURA}x{self.ALTURA}+{self.x}+{self.DISTANCIA}")
         self.tela = tk.Canvas(self.topo, bg=self.TRANSPARENTE, highlightthickness=0, cursor="hand2")
         self.tela.pack(fill="both", expand=True)
         self.ao_clicar, self.ao_encerrar = ao_clicar, ao_encerrar
@@ -6511,10 +6667,15 @@ class Barra:
         self.visivel = self.seguindo = False
         self.passo = 0
         self.desenhado = None  # o que já está na tela, para não redesenhar à toa
-        self.pulso, self.ondas = None, []
+        self.pulso = self.onda = None
+        self.nivel, self.acendeu, self.volta = 0.0, 0.0, 0.0
+        try:
+            self.halo = Halo()
+        except (OSError, AttributeError, win32gui.error):
+            self.halo = None  # sem o brilho, a barra continua funcionando
 
     def clicou(self, evento):
-        """Clique numa manchete abre a notícia; no resto da barra, abre o Jarvis."""
+        """Clique numa manchete abre a notícia; no X, encerra a conversa; no resto da barra, abre o Jarvis."""
         if any("encerrar" in self.tela.gettags(item) for item in self.tela.find_overlapping(evento.x, evento.y, evento.x, evento.y)):
             self.esconder()
             self.ao_encerrar()
@@ -6549,6 +6710,8 @@ class Barra:
             self.some_em = time.time() + ({"lembrete": 30, "ajuda": 15, "pesquisa": 12}.get(self.estado, 6)
                                           if self.estado in self.CARTOES else 1.5)
             return
+        if estado == "ouvindo" and (self.estado != "ouvindo" or not self.visivel):
+            self.acendeu = time.monotonic()  # o contorno acende inteiro: é a vez da pessoa falar
         self.estado, self.dados, self.some_em = estado, dados, None
         self.desenhado, self.seguindo = None, False
         if estado == "clima":
@@ -6572,10 +6735,11 @@ class Barra:
             medida = self.tela.create_text(0, 0, text=texto, font=("Segoe UI", 11), width=380)
             esquerda, cima, direita, baixo = self.tela.bbox(medida)
             self.tela.delete(medida)
-            self.alvo = (max(260, direita - esquerda + 90), baixo - cima + 26)
+            # A largura quase não muda enquanto o texto cresce, para a pílula não ficar pulando
+            self.alvo = (max(430, direita - esquerda + 206), max(self.LINHA, baixo - cima + 26))
         if not self.visivel:
             self.visivel = True
-            self.tamanho = (120, 8)
+            self.tamanho, self.nivel = (120, 8), 0.0
             self.topo.deiconify()
             self.topo.attributes("-topmost", True)
             self.animar()
@@ -6588,11 +6752,14 @@ class Barra:
         self.visivel = False
         self.estado = None
         self.topo.withdraw()
+        if self.halo:
+            self.halo.esconder()
 
     def animar(self):
         if not self.visivel:
             return
-        self.passo += 1
+        agora = time.monotonic()
+        self.passo = int(agora * 40)
         saindo = self.some_em is not None and time.time() > self.some_em
         alvo = (120, 0) if saindo else self.alvo
         self.tamanho = tuple(a if abs(a - t) < 2 else t + (a - t) * 0.3 for t, a in zip(self.tamanho, alvo))
@@ -6601,36 +6768,58 @@ class Barra:
             return
         pronto = self.tamanho == self.alvo and not saindo
         cena = (self.tamanho, pronto, time.strftime("%H:%M") if self.estado == "hora" else None)
-        if cena != self.desenhado:
-            self.desenhar(pronto)
+        mudou = cena != self.desenhado
+        if mudou:
+            self.desenhar(pronto, saindo)
             self.desenhado = cena
-        if pronto:  # parada, só o reator e as ondinhas se mexem, e metade dos quadros basta
-            self.passo += 1
+        else:
             self.mexer()
-        self.topo.after(50 if pronto else 25, self.animar)
+        viva = not saindo and (self.estado not in self.CARTOES or self.seguindo)  # em conversa: a luz corre no contorno
+        if mudou or viva:
+            self.iluminar(viva, agora)
+        self.topo.after(33 if viva or not pronto else 50, self.animar)
 
-    def desenhar(self, pronto):
+    def iluminar(self, viva, agora):
+        if not self.halo:
+            return
+        largura, altura = self.tamanho
+        falando = self.estado == "fala" and not self.seguindo
+        self.volta += 0.016 if self.estado == "pensando" else 0.008
+        clarao = max(0.0, 1 - (agora - self.acendeu) / 0.7) if viva and not falando else 0.0
+        try:
+            self.tela.update_idletasks()  # a barra e o brilho mudam de tamanho juntos
+            self.halo.desenhar(int(self.topo.wm_frame(), 16), self.x + (self.LARGURA - largura) / 2, self.DISTANCIA, largura, altura,
+                               self.RAIO, AZUL, self.volta if viva else None, 0.35 + self.nivel if viva else 0.0, clarao)
+        except (OSError, win32gui.error, tk.TclError):
+            if self.halo:
+                self.halo.esconder()
+            self.halo = self.desenhado = None
+
+    def desenhar(self, pronto, saindo=False):
         c, (largura, altura) = self.tela, self.tamanho
         c.delete("all")
-        self.pulso, self.ondas = None, []
+        self.pulso = self.onda = None
         x1, x2 = (self.LARGURA - largura) / 2, (self.LARGURA + largura) / 2
-        if pronto:  # parada, ganha bordas suaves; em movimento basta a forma simples
-            caixa_redonda(c, x1, -30, x2, altura, 18, FUNDO, "#1b6f8f")
-            getattr(self, "pintar_" + (self.estado if self.estado in self.CARTOES else "linha"))(
-                x1, x2, altura - (self.AVISO if self.seguindo else 0))
-            if self.seguindo:
-                c.create_text(x1 + 26, altura - 15, text="●  Pode continuar falando", anchor="w", fill="#3ddc97", font=("Segoe UI", 9))
-                if self.estado != "pesquisa":  # o cartão da pesquisa já tem o botão em cima
-                    self.pintar_encerrar(x2 - 16, altura - 15)
-            return
-        raio = min(18, altura / 2)
-        # Só os cantos de baixo são redondos: a barra sai do topo da tela
-        pontos = [x1, -4, x2, -4]
-        for centro, inicio in ((x2 - raio, 0), (x1 + raio, 90)):
+        # As bordas lisas são do halo; aqui fica só o miolo, um pouco menor
+        borda = 2 if self.halo else 0
+        a, b, d, raio = x1 + borda, x2 - borda, altura - borda, max(0, min(self.RAIO, altura / 2) - borda)
+        pontos = []
+        for cx, cy, inicio in ((b - raio, d - raio, 0), (a + raio, d - raio, 90), (a + raio, borda + raio, 180), (b - raio, borda + raio, 270)):
             for grau in range(inicio, inicio + 91, 10):
                 angulo = math.radians(grau)
-                pontos += [centro + raio * math.cos(angulo), altura - raio + raio * math.sin(angulo)]
-        c.create_polygon(pontos, fill=FUNDO, outline="#1b6f8f")
+                pontos += [cx + raio * math.cos(angulo), cy + raio * math.sin(angulo)]
+        c.create_polygon(pontos, fill=FUNDO, outline="" if self.halo else "#1b6f8f")
+        if self.estado not in self.CARTOES:
+            if not saindo and altura > 32 and largura > self.alvo[0] * 0.8:  # o texto não pisca enquanto a pílula cresce
+                self.pintar_linha(x1, x2, altura)
+        elif pronto:
+            getattr(self, "pintar_" + self.estado)(x1, x2, altura - (self.AVISO if self.seguindo else 0))
+            if self.seguindo:
+                y = altura - 20
+                self.ondular(x1 + 38, y, 20, AZUL)
+                c.create_text(x1 + 64, y, text="ouvindo... pode falar", anchor="w", fill=AZUL, font=("Segoe UI", 9, "bold"))
+                if self.estado != "pesquisa":  # o cartão da pesquisa já tem o botão em cima
+                    self.pintar_encerrar(x2 - 16, y)
 
     def reator(self, x, y, raio):
         lado = raio * 2 + 4
@@ -6644,11 +6833,34 @@ class Barra:
             r, meio = round(raio * (0.3 + 0.25 * abs(self.passo % 40 - 20) / 20) * 4) / 4, raio + 2
             self.tela.itemconfig(item, image=figura(self.tela, meio * 2, meio * 2, FUNDO, ("arco", AZUL, 2, meio, meio, raio, 0, 360),
                                                     ("bola", "#bff3ff", meio, meio, r)))
-        for i, (item, x, y) in enumerate(self.ondas):
-            h = 2 + 5 * abs(((self.passo + i * 7) % 24) - 12) / 12
-            if self.estado == "fala" and locutor and locutor.estado:  # acompanha o som de verdade
-                h = 2 + (h + 4) * locutor.nivel
-            self.tela.coords(item, x, y - h, x, y + h)
+        if self.onda:
+            item, altura, cor = self.onda
+            self.imagem_onda = figura(self.tela, 36, altura, FUNDO, *self.riscos(altura, cor), guardar=False)
+            self.tela.itemconfig(item, image=self.imagem_onda)
+
+    def ondular(self, x, y, altura, cor):
+        """Onda de voz com o centro em (x, y)."""
+        self.onda = self.tela.create_image(round(x) - 18, round(y) - altura // 2, anchor="nw"), altura, cor
+        self.mexer()
+
+    def riscos(self, altura, cor):
+        """Cinco riscos que tremem com a voz de quem está falando; em silêncio viram pontinhos."""
+        agora, falando = time.monotonic(), self.estado == "fala" and not self.seguindo
+        if falando:
+            forca = locutor.nivel if locutor and locutor.estado else 0.0
+        else:
+            escuta = Escuta.atual if self.estado == "ouvindo" or self.seguindo else None
+            forca = escuta.forca() if escuta else 0.0
+        self.nivel += (forca - self.nivel) * (0.6 if forca > self.nivel else 0.22)  # sobe rápido e desce macio
+        formas = []
+        for i, peso in enumerate(self.PESOS):
+            treme = 0.62 + 0.38 * math.sin(agora * (17 + 3.1 * i) + i * 1.9)
+            meia = (altura / 2 - 2) * self.nivel * peso * treme
+            if self.estado == "pensando":  # uma ondinha passando pelos pontos
+                meia = 4 * max(0.0, math.sin(agora * 6 - i * 0.8))
+            x, meia = 4 + 7 * i, max(0.05, meia)
+            formas.append(("linha", cor, 3, x, altura / 2 - meia, x, altura / 2 + meia))
+        return formas
 
     def pintar_encerrar(self, x, y):
         """Botão de encerrar a conversa, terminando em x."""
@@ -6658,16 +6870,20 @@ class Barra:
         self.tela.tag_raise(texto)
 
     def pintar_linha(self, x1, x2, altura):
-        self.reator(x1 + 24, altura / 2, 10)
-        cor = APAGADO if self.estado == "pensando" else TEXTO
-        self.tela.create_text(x1 + 46, altura / 2, text=self.texto(), anchor="w", fill=cor,
+        y = altura / 2
+        self.reator(x1 + 28, y, 10)
+        circulo(self.tela, x1 + 53, y, 4.5, FUNDO, self.LUZES[self.estado])
+        esperando = self.estado == "ouvindo" and self.dados in (None, "", "Pode continuar...")
+        self.tela.create_text(x1 + 68, y, text=self.texto(), anchor="w", fill=APAGADO if esperando or self.estado == "pensando" else TEXTO,
                               font=("Segoe UI", 11), width=380)
-        if (self.estado, self.dados) == ("ouvindo", "Pode continuar..."):
-            self.pintar_encerrar(x2 - 14, altura / 2)
-            return
-        for i in range(4):  # ondinhas de voz
-            x, y = x2 - 30 + i * 5, altura / 2
-            self.ondas.append((self.tela.create_line(x, y - 2, x, y + 2, fill=AZUL, width=2), x, y))
+        self.ondular(x2 - 106, y, 30, "#f2fdff")
+        self.botao_redondo(x2 - 62, y, "\ue740", "abrir")
+        self.botao_redondo(x2 - 27, y, "\ue711", "encerrar")
+
+    def botao_redondo(self, x, y, icone, tag):
+        """Abrir a janela do Jarvis ou encerrar a conversa. Os ícones são os do próprio Windows."""
+        circulo(self.tela, x, y, 13.5, FUNDO, self.CAIXA, tags=tag)
+        self.tela.create_text(x, y, text=icone, fill="#c4d3de", font=("Segoe MDL2 Assets", 8), tags=tag)
 
     def pintar_hora(self, x1, x2, altura):
         agora = datetime.datetime.now()
