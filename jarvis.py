@@ -7623,6 +7623,7 @@ class Botao(tk.Canvas):
     def __init__(self, pai, texto, acao, cor=PAINEL, letra=TEXTO, altura=34, icone="", largura=0):
         super().__init__(pai, height=altura, bg=pai["bg"], highlightthickness=0, cursor="hand2")
         self.cor, self.letra, self.icone, self.fixa = cor, letra, icone, largura
+        self.alta, self.escala = altura, 1.0
         self.bind("<Button-1>", lambda evento: acao())
         self.bind("<Enter>", lambda evento: self.pintar(self.realce()))
         self.bind("<Leave>", lambda evento: self.pintar(self.cor))
@@ -7635,16 +7636,22 @@ class Botao(tk.Canvas):
         self.texto, self.letra, self.icone = texto, letra or self.letra, icone or self.icone
         self.pintar(self.cor)
 
+    def crescer(self, escala):
+        self.escala = escala
+        self.config(height=round(self.alta * escala))
+        self.pintar(self.cor)
+
     def pintar(self, cor):
-        fonte = ("Segoe UI", 9, "bold" if self.cor == AZUL else "normal")
-        sobra = 22 if self.icone else 0
-        largura, altura = self.fixa or tk.font.Font(font=fonte).measure(self.texto) + 30 + sobra, int(self["height"])
+        k = self.escala
+        fonte = ("Segoe UI", round(9 * k), "bold" if self.cor == AZUL else "normal")
+        sobra = round(22 * k) if self.icone else 0
+        largura, altura = round(self.fixa * k) or tk.font.Font(font=fonte).measure(self.texto) + round(30 * k) + sobra, int(self["height"])
         if largura != int(self["width"]):
             self.config(width=largura)
         self.delete("all")
         caixa_redonda(self, 0, 0, largura, altura, altura / 2, cor)
         if self.icone:
-            self.create_text(23, altura / 2 + 1, text=self.icone, fill=self.letra, font=("Segoe MDL2 Assets", 10))
+            self.create_text(23 * k, altura / 2 + 1, text=self.icone, fill=self.letra, font=("Segoe MDL2 Assets", round(10 * k)))
         self.create_text((largura + sobra) / 2, altura / 2, text=self.texto, fill=self.letra, font=fonte)
 
 
@@ -7679,7 +7686,9 @@ class Regua(tk.Canvas):
 
 class Janela:
     LATERAL = 270     # largura do painel da esquerda
-    MAXIMO = 1120     # em telas grandes o conteúdo fica centralizado, sem esticar
+    NORMAL = 1120, 690  # até este tamanho nada cresce; em janela maior, tudo cresce junto
+    MAXIMO = 1340     # largura do conteúdo, antes de crescer: em telas muito largas ele fica centralizado
+    CONVERSA = 860    # largura da caixa de chat, antes de crescer
     ATALHOS = (("Clima", "\ue706", "previsão do tempo"), ("Notícias", "\ue8a1", "notícias"), ("Tarefas", "\ue73a", "minhas tarefas"))
     CAIXA, ENTRELINHA, LINHAS = 74, 22, 5  # caixa de chat: altura sem o texto, de cada linha, e quantas linhas ela cresce
     MUSICA = (("Pausar", "pausa"), ("Continuar", "continua"), ("Próxima", "próxima música"), ("Anterior", "música anterior"))
@@ -7706,6 +7715,7 @@ class Janela:
         self.nivel = 0.0                    # força da voz, suavizada
         self.fala_vista = ()                # o que a faixa de voz mostra agora
         self.ultimo_status = "Iniciando..."
+        self.escala = 1.0                   # quanto tudo cresce em janela grande
 
         self.raiz = tk.Tk()
         self.raiz.withdraw()  # só aparece depois de pronta
@@ -7718,9 +7728,10 @@ class Janela:
         self.corpo = tk.Frame(self.raiz, bg=FUNDO)
         self.raiz.bind("<Configure>", self.arrumar)
 
-        cabecalho = tk.Frame(self.corpo, bg=FUNDO)
+        cabecalho = self.cabecalho = tk.Frame(self.corpo, bg=FUNDO)
         cabecalho.pack(fill="x", padx=20, pady=(16, 10))
-        tk.Label(cabecalho, text="JARVIS", font=("Segoe UI", 16, "bold"), fg=TEXTO, bg=FUNDO).pack(side="left")
+        self.nome = tk.Label(cabecalho, text="JARVIS", font=("Segoe UI", 16, "bold"), fg=TEXTO, bg=FUNDO)
+        self.nome.pack(side="left")
         self.ponto = tk.Canvas(cabecalho, width=12, height=12, bg=FUNDO, highlightthickness=0)
         self.ponto.pack(side="left", padx=(14, 6), pady=(4, 0))
         self.luz = self.ponto.create_image(0, 0, anchor="nw")
@@ -7743,7 +7754,8 @@ class Janela:
         # Caixa de chat: o que a pessoa fala vai sendo escrito nela, e é nela também que se digita.
         # Entra antes do resto para nunca sumir da janela
         self.fala = tk.Canvas(self.direita, height=self.CAIXA + self.ENTRELINHA + 2 * Contorno.SOBRA, bg=FUNDO, highlightthickness=0)
-        self.fala.pack(side="bottom", fill="x")
+        self.fala.pack(side="bottom")
+        self.direita.bind("<Configure>", self.medir_caixa)
         self.entrada = tk.Text(self.fala, bg=PAINEL, fg=TEXTO, insertbackground=AZUL, font=("Segoe UI", 12), relief="flat", bd=0,
                                highlightthickness=0, padx=0, pady=0, wrap="word", height=1, undo=True)
         self.campo = self.fala.create_window(0, 0, window=self.entrada, anchor="nw")
@@ -7766,7 +7778,7 @@ class Janela:
         self.janelas_bordas, self.janela_onda = [item.winfo_id() for item in self.bordas], self.quadro_onda.winfo_id()
 
         # Controles que só aparecem enquanto ele fala ou pesquisa
-        acoes = tk.Frame(self.direita, bg=FUNDO, height=34)
+        acoes = self.acoes = tk.Frame(self.direita, bg=FUNDO, height=34)
         acoes.pack(side="bottom", fill="x")
         acoes.pack_propagate(False)
         self.faixa = tk.Frame(acoes, bg=FUNDO)
@@ -7782,8 +7794,10 @@ class Janela:
         ajuda = botao("Ajuda", "\ue897", lambda: abrir_menu(ajuda, self.opcoes_ajuda()))
         self.botao_historico = botao("Histórico", "\ue81c", self.alternar_historico)
         atalhos = [botao(texto, icone, lambda comando=comando: self.pedir(comando)) for texto, icone, comando in self.ATALHOS]
-        for i, item in enumerate(atalhos + [musica, ajuda, self.botao_historico]):
-            self.painel.create_window(1 + i % 2 * (metade + 8), 202 + i // 2 * 42, window=item, anchor="nw")
+        self.atalhos = [(self.painel.create_window(1 + i % 2 * (metade + 8), 202 + i // 2 * 42, window=item, anchor="nw"),
+                         1 + i % 2 * (metade + 8), 202 + i // 2 * 42) for i, item in enumerate(atalhos + [musica, ajuda, self.botao_historico])]
+        self.botoes = atalhos + [musica, ajuda, self.botao_historico, ajustes, self.botao_voz, self.botao_mic,
+                                 self.botao_parar, self.botao_pausar, self.botao_calar]
         self.raiz.bind("<Escape>", lambda evento: (parar_alarme(), locutor and locutor.parar()))
 
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
@@ -7869,11 +7883,46 @@ class Janela:
         self.entrada.see("end")
 
     def arrumar(self, evento):
-        """Centraliza o conteúdo quando a janela é larga."""
+        """Em janela grande tudo cresce junto; se ela for larga demais, o conteúdo fica no meio."""
         if evento.widget is not self.raiz:
             return
-        self.corpo.place(relx=0.5, y=0, anchor="n", width=min(evento.width, self.MAXIMO), relheight=1)
+        cabe = min(evento.width / self.NORMAL[0], evento.height / self.NORMAL[1])
+        escala = max(10, min(25, int(cabe * 10 + 0.001))) / 10  # de décimo em décimo, para não refazer tudo a cada ponto
+        if escala != self.escala:
+            self.crescer(escala)
+        self.corpo.place(relx=0.5, y=0, anchor="n", width=min(evento.width, round(self.MAXIMO * escala)), relheight=1)
         self.painel_em = 0
+
+    def crescer(self, k):
+        """Muda o tamanho de letras, botões e espaços."""
+        self.escala = k
+        n = lambda medida: round(medida * k)
+        self.cabecalho.pack_configure(padx=n(20), pady=(n(16), n(10)))
+        self.nome.config(font=("Segoe UI", n(16), "bold"))
+        self.status.config(font=("Segoe UI", n(10)))
+        self.rotulo_voz.config(font=("Segoe UI", n(10)))
+        self.ponto.config(width=n(12), height=n(12))
+        self.ponto.pack_configure(padx=(n(14), n(6)), pady=(n(4), 0))
+        self.status.pack_configure(pady=(n(4), 0))
+        for botao in self.botoes:
+            botao.crescer(k)
+        for item, x, y in self.atalhos:
+            self.painel.coords(item, x * k, y * k)
+        self.painel.config(width=n(self.LATERAL))
+        self.painel.pack_configure(padx=(n(20), 0), pady=(0, n(18)))
+        self.direita.pack_configure(padx=n(20), pady=(0, n(18)))
+        self.acoes.config(height=n(34))
+        self.entrada.config(font=("Segoe UI", n(12)))
+        self.dica.config(font=("Segoe UI", n(12)))
+        self.escrito_visto = self.caixa_vista = self.painel_visto = None
+        self.conversa_velha = True
+        self.mudar_status(self.ultimo_status)
+
+    def medir_caixa(self, evento):
+        """A caixa de chat ocupa a largura toda, até um limite; depois disso fica no meio, debaixo do reator."""
+        largura = min(evento.width, round(self.CONVERSA * self.escala) + 2 * Contorno.SOBRA)
+        if int(self.fala["width"]) != largura:
+            self.fala.config(width=largura)
 
     def alternar_historico(self):
         """Troca o reator pela conversa escrita, e vice-versa."""
@@ -7908,7 +7957,9 @@ class Janela:
 
     def desenhar_fala(self):
         """A caixa de chat: escreve nela o que a pessoa fala e desenha a onda de voz e a luz do contorno."""
-        c, m, lateral = self.fala, Contorno.SOBRA, 20
+        c, m, k = self.fala, Contorno.SOBRA, self.escala
+        n = lambda medida: round(medida * k)
+        lateral = n(20)
         if c.winfo_width() < 300:
             return  # ainda sem tamanho
         if self.pedido_ate and time.monotonic() > self.pedido_ate:
@@ -7927,9 +7978,10 @@ class Janela:
             self.entrada.update_idletasks()
             linhas = (self.entrada.count("1.0", "end-1c", "displaylines") or (0,))
             self.linhas = min(self.LINHAS, 1 + (linhas if isinstance(linhas, int) else linhas[0]))
-            c.itemconfig(self.campo, height=self.linhas * self.ENTRELINHA)
+            self.entrelinha = max(n(self.ENTRELINHA), tk.font.Font(font=self.entrada["font"]).metrics("linespace"))
+            c.itemconfig(self.campo, height=self.linhas * self.entrelinha)
             self.entrada.see("insert")
-        altura = self.CAIXA + self.linhas * self.ENTRELINHA
+        altura = n(self.CAIXA) + self.linhas * self.entrelinha
         if int(c["height"]) != altura + 2 * m:
             c.config(height=altura + 2 * m)
         dica = "" if escrito else "Pode falar..." if vez == "ouvindo" else "Digite um pedido ou diga \"Jarvis\"" if self.ouvindo else "Digite um pedido"
@@ -7940,25 +7992,25 @@ class Janela:
         visto = largura, altura, vez, bool(escrito.strip()), conversa, self.ouvindo
         if visto != self.caixa_vista:
             if self.caixa_vista is None or self.caixa_vista[:2] != visto[:2]:
-                self.imagem_caixa = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(largura, altura, 20, AZUL, miolo=PAINEL))
-                fora, dentro = (largura + 2 * m, altura + 2 * m), m + 10
+                self.imagem_caixa = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(largura, altura, lateral, AZUL, miolo=PAINEL))
+                fora, dentro = (largura + 2 * m, altura + 2 * m), m + n(10)
                 for item, (x, y, a, b) in zip(self.bordas, self.pedacos(*fora, dentro)):
                     item.place(x=x, y=y, width=a, height=b)
-                self.quadro_onda.place(x=m + largura - 98, y=m + altura - 42, width=36, height=30)
-            self.caixa_vista, self.caixa_cena = visto, (largura, altura, vez)
+                self.quadro_onda.place(x=m + largura - n(98), y=m + altura - n(42), width=n(36), height=n(30))
+            self.caixa_vista, self.caixa_cena = visto, (largura, altura, vez, k)
             c.delete("desenho")
-            direita, y = m + largura - 14, m + altura - 27
-            c.coords(self.campo, m + lateral, m + 16)
+            direita, y = m + largura - n(14), m + altura - n(27)
+            c.coords(self.campo, m + lateral, m + n(16))
             c.create_image(0, 0, anchor="nw", image=self.imagem_caixa, tags=("desenho", "caixa"))
-            circulo(c, m + lateral + 6, y, 4.5, PAINEL, {"parado": "#2b6a86" if self.ouvindo else "#4a5a66"}.get(vez) or Barra.LUZES[vez], tags="desenho")
-            c.create_text(m + lateral + 18, y, anchor="w", fill=APAGADO, font=("Segoe UI", 9), tags="desenho", text={
+            circulo(c, m + lateral + n(6), y, 4.5 * k, PAINEL, {"parado": "#2b6a86" if self.ouvindo else "#4a5a66"}.get(vez) or Barra.LUZES[vez], tags="desenho")
+            c.create_text(m + lateral + n(18), y, anchor="w", fill=APAGADO, font=("Segoe UI", n(9)), tags="desenho", text={
                 "ouvindo": "Ouvindo você", "pensando": "Pensando", "fala": "Respondendo"}.get(vez, "Microfone ligado" if self.ouvindo else "Microfone desligado"))
-            circulo(c, direita - 16, y, 16, PAINEL, AZUL if escrito.strip() else BOLHA, tags=("desenho", "enviar"))
-            c.create_text(direita - 16, y, text="\ue74a", fill=FUNDO if escrito.strip() else APAGADO, font=("Segoe MDL2 Assets", 11), tags=("desenho", "enviar"))
+            circulo(c, direita - n(16), y, 16 * k, PAINEL, AZUL if escrito.strip() else BOLHA, tags=("desenho", "enviar"))
+            c.create_text(direita - n(16), y, text="\ue74a", fill=FUNDO if escrito.strip() else APAGADO, font=("Segoe MDL2 Assets", n(11)), tags=("desenho", "enviar"))
             if conversa:
-                texto = c.create_text(direita - 112, y, text="✕  Encerrar", anchor="e", fill="#ffb4a8", font=("Segoe UI", 9), tags=("desenho", "encerrar"))
+                texto = c.create_text(direita - n(112), y, text="✕  Encerrar", anchor="e", fill="#ffb4a8", font=("Segoe UI", n(9)), tags=("desenho", "encerrar"))
                 a, _, b, _ = c.bbox(texto)
-                caixa_redonda(c, a - 11, y - 13, b + 11, y + 13, 13, Barra.CAIXA, tags=("desenho", "encerrar"), fundo=PAINEL)
+                caixa_redonda(c, a - n(11), y - n(13), b + n(11), y + n(13), n(13), Barra.CAIXA, tags=("desenho", "encerrar"), fundo=PAINEL)
                 c.tag_raise(texto)
 
     @staticmethod
@@ -7988,14 +8040,15 @@ class Janela:
             if not atual:
                 return False
             self.nivel_onda, riscos = onda_de_voz(self.nivel_onda, atual[2], 30, "#f2fdff", tempo)
-            onda.mostrar(self.janela_onda, 36, 30, PAINEL, riscos)
-            return atual[3]
+            k = atual[3]
+            onda.mostrar(self.janela_onda, round(36 * k), round(30 * k), PAINEL, [(tipo, cor, *(medida * k for medida in medidas)) for tipo, cor, *medidas in riscos])
+            return atual[4]
 
         def quadro_luz(agora, tempo, numero):
             atual = cena("luz", agora)
             if not atual:
                 return False
-            largura, altura, vez, viva = atual
+            largura, altura, vez, k, viva = atual
             self.volta += tempo / (1.5 if vez == "pensando" else 3)
             if viva and numero % 3:
                 return True  # não precisa de tantos quadros
@@ -8003,9 +8056,9 @@ class Janela:
             borda.preparar(*total)
             clarao = max(0.0, 1 - (time.monotonic() - self.acendeu) / 0.5) if vez == "ouvindo" else 0.0
             ligada = vez != "parado"
-            contorno.quadro(borda.tela, borda.pontos, largura, altura, 20, AZUL, self.volta if ligada else None,
+            contorno.quadro(borda.tela, borda.pontos, largura, altura, round(20 * k), AZUL, self.volta if ligada else None,
                             0.35 + self.nivel_onda if ligada else 0.0, clarao, atras=FUNDO, miolo=PAINEL)
-            for janela, (x, y, a, b) in zip(self.janelas_bordas, self.pedacos(*total, m + 10)):
+            for janela, (x, y, a, b) in zip(self.janelas_bordas, self.pedacos(*total, m + round(10 * k))):
                 borda.copiar(janela, a, b, x, y)
             return viva
         return quadro_onda, quadro_luz
@@ -8104,7 +8157,7 @@ class Janela:
         estreita = self.raiz.winfo_width() < 560
         self.status.config(text=texto.split("...")[0] if estreita else texto)
         cor = "#3ddc97" if texto.startswith("Ouvindo") else APAGADO if "desligado" in texto else AZUL
-        self.ponto.itemconfig(self.luz, image=figura(self.ponto, 12, 12, FUNDO, ("bola", cor, 6, 6, 4.5)))
+        self.ponto.itemconfig(self.luz, image=figura(self.ponto, round(12 * self.escala), round(12 * self.escala), FUNDO, ("bola", cor, 6 * self.escala, 6 * self.escala, 4.5 * self.escala)))
 
     def receber(self, texto):
         """Junta os pedaços de print() em linhas e separa quem falou."""
@@ -8173,24 +8226,24 @@ class Janela:
         self.raiz.after(25, self.atualizar)
 
     def desenhar_conversa(self):
-        c, y = self.conversa, 6
+        c, y, k = self.conversa, 6, self.escala
         largura, altura = c.winfo_width(), c.winfo_height()
         c.delete("all")
         self.links = {}
         if not self.mensagens:
-            c.create_text(largura / 2, altura / 2 - 14, text="Como posso ajudar?", fill=TEXTO, font=("Segoe UI Light", 20))
-            c.create_text(largura / 2, altura / 2 + 20, text="Diga \"Jarvis, que horas são?\" ou digite abaixo.", fill=APAGADO,
-                          font=("Segoe UI", 10))
+            c.create_text(largura / 2, altura / 2 - 14, text="Como posso ajudar?", fill=TEXTO, font=("Segoe UI Light", round(20 * k)))
+            c.create_text(largura / 2, altura / 2 + 20 * k, text="Diga \"Jarvis, que horas são?\" ou digite abaixo.", fill=APAGADO,
+                          font=("Segoe UI", round(10 * k)))
         for quem, texto in self.mensagens:
             if quem in ("pesquisa", "historico"):
                 y = self.desenhar_cartao(quem, texto, y, largura)
                 continue
             if quem == "sistema":
-                aviso = c.create_text(14, y, text=texto, anchor="nw", width=largura - 28, fill=APAGADO, font=("Segoe UI", 9))
+                aviso = c.create_text(14, y, text=texto, anchor="nw", width=largura - 28, fill=APAGADO, font=("Segoe UI", round(9 * k)))
                 y = c.bbox(aviso)[3] + 6
                 continue
             minha = quem == "voce"
-            fala = c.create_text(0, 0, text=texto, anchor="nw", width=min(largura * 0.72, 520), font=("Segoe UI", 11),
+            fala = c.create_text(0, 0, text=texto, anchor="nw", width=min(largura * 0.72, 520 * k), font=("Segoe UI", round(11 * k)),
                                  fill=TEXTO)
             x1, y1, x2, y2 = c.bbox(fala)
             larga, alta = x2 - x1 + 28, y2 - y1 + 18
@@ -8204,13 +8257,13 @@ class Janela:
 
     def desenhar_cartao(self, tipo, dados, y, largura):
         """Resposta de pesquisa com as fontes, ou a lista do histórico. Devolve onde termina."""
-        c, topo, caber = self.conversa, y, min(largura - 8, 600)
+        c, topo, caber = self.conversa, y, min(largura - 8, 600 * self.escala)
         itens = []
 
         def escrever(texto, cor=TEXTO, tamanho=11, estilo="normal", acao=None, depois=4):
             nonlocal y
             item = c.create_text(16, y + 9, text=texto, anchor="nw", width=caber - 32, fill=cor,
-                                 font=("Segoe UI", tamanho, estilo), tags="link" if acao else "")
+                                 font=("Segoe UI", round(tamanho * self.escala), estilo), tags="link" if acao else "")
             if acao:
                 self.links[item] = acao
             itens.append(item)
@@ -8603,7 +8656,7 @@ class Janela:
             self.desenhar_painel()
 
     def medir_reator(self, evento):
-        raio = max(60, min(200, min(evento.width, evento.height) // 2 - 4))
+        raio = max(60, min(round(200 * self.escala), min(evento.width, evento.height) // 2 - 4))
         self.reator.place(relx=0.5, rely=0.5, anchor="center", width=raio * 2, height=raio * 2)
         self.reator_visto = raio
 
@@ -8630,27 +8683,34 @@ class Janela:
         return True
 
     def desenhar_painel(self):
-        c, largura, altura = self.painel, self.LATERAL, self.painel.winfo_height()
+        c, largura, altura = self.painel, self.LATERAL, self.painel.winfo_height() / self.escala
         agora, tarefas, todos = datetime.datetime.now(), ler_tarefas(), ler_lembretes()
-        visto = f"{agora:%d/%m %H:%M}", altura, self.clima, tarefas, todos
+        visto = f"{agora:%d/%m %H:%M}", altura, self.escala, self.clima, tarefas, todos
         if visto == self.painel_visto:
             return
         self.painel_visto = visto
         c.delete("info")
+        k = self.escala  # as medidas abaixo são as da janela normal
 
         def escrever(x, y, texto, cor=TEXTO, tamanho=10, estilo="normal", lado="w", familia="Segoe UI"):
-            c.create_text(x, y, text=texto, fill=cor, font=(familia, tamanho, estilo), anchor=lado, tags="info")
+            c.create_text(x * k, y * k, text=texto, fill=cor, font=(familia, round(tamanho * k), estilo), anchor=lado, tags="info")
+
+        def cortar(texto, caber, tamanho=10, estilo="normal"):
+            return encurtar(c, texto, ("Segoe UI", round(tamanho * k), estilo), caber * k)
+
+        def cartao(y1, y2):
+            caixa_redonda(c, 1, y1 * k, (largura - 2) * k, y2 * k, 14 * k, fill=PAINEL, tags="info")
 
         escrever(largura / 2, 36, agora.strftime("%H:%M"), tamanho=36, lado="center", familia="Segoe UI Light")
         escrever(largura / 2, 72, f"{DIAS[agora.weekday()]}, {agora:%d/%m/%Y}", APAGADO, lado="center")
 
-        caixa_redonda(c, 1, 98, largura - 2, 186, 14, fill=PAINEL, outline="", tags="info")
+        cartao(98, 186)
         if self.clima:
             hoje = self.clima["dias"][0]
-            desenhar_clima(c, self.clima["desenho"], 38, 142, 1.3, PAINEL)
+            desenhar_clima(c, self.clima["desenho"], 38 * k, 142 * k, 1.3 * k, PAINEL)
             escrever(70, 130, f"{self.clima['graus']}°", tamanho=20, estilo="bold")
-            escrever(70, 160, encurtar(c, self.clima["texto"].capitalize(), ("Segoe UI", 9), 90), APAGADO, 9)
-            escrever(largura - 16, 122, encurtar(c, self.clima["cidade"], ("Segoe UI", 10, "bold"), 110), AZUL,
+            escrever(70, 160, cortar(self.clima["texto"].capitalize(), 90, 9), APAGADO, 9)
+            escrever(largura - 16, 122, cortar(self.clima["cidade"], 110, estilo="bold"), AZUL,
                      estilo="bold", lado="e")
             escrever(largura - 16, 142, f"{hoje['min']}° a {hoje['max']}°", tamanho=9, lado="e")
             escrever(largura - 16, 160, f"Chuva {hoje['chuva']}%", APAGADO, 9, lado="e")
@@ -8669,26 +8729,26 @@ class Janela:
                 return
             linhas = min(len(tarefas), cabem, 6)
             fim = topo + 44 + 26 * linhas
-            caixa_redonda(c, 1, topo, largura - 2, fim, 14, fill=PAINEL, tags="info")
+            cartao(topo, fim)
             escrever(16, topo + 20, "SEU DIA", AZUL, 9, "bold")
             escrever(largura - 16, topo + 20, str(len(tarefas)), APAGADO, 9, lado="e")
             for i, tarefa in enumerate(tarefas[:linhas]):
                 y = topo + 48 + 26 * i
-                circulo(c, 24, y, 8.5, PAINEL, contorno=AZUL, tags="info")
+                circulo(c, 24 * k, y * k, 8.5 * k, PAINEL, contorno=AZUL, tags="info")
                 escrever(24, y, str(i + 1), AZUL, 8, lado="center")
-                escrever(42, y, encurtar(c, tarefa, ("Segoe UI", 10), largura - 60))
+                escrever(42, y, cortar(tarefa, largura - 60))
             topo = fim + 12
         cabem = int((altura - topo - 44) // 26)
         if not todos or cabem < 1:
             return
         lembretes = sorted(todos, key=lambda item: item["quando"])[:min(cabem, 6)]
-        caixa_redonda(c, 1, topo, largura - 2, topo + 44 + 26 * len(lembretes), 14, fill=PAINEL, tags="info")
+        cartao(topo, topo + 44 + 26 * len(lembretes))
         escrever(16, topo + 20, "LEMBRETES", AZUL, 9, "bold")
         for i, item in enumerate(lembretes):
             y, quando = topo + 48 + 26 * i, datetime.datetime.fromtimestamp(item["quando"])
             hoje = quando.date() == agora.date()
             escrever(16, y, f"{quando:%H:%M}" if hoje else f"{quando:%d/%m}", AZUL, estilo="bold")
-            escrever(62, y, encurtar(c, item["texto"], ("Segoe UI", 10), largura - 80))
+            escrever(62, y, cortar(item["texto"], largura - 80))
 
 
 def manter_clima(janela):
