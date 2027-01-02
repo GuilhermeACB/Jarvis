@@ -30,6 +30,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font
+import types
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -6355,6 +6356,39 @@ class Suave:
         # Vermelho e azul trocados de propósito: assim a memória já sai na ordem que o tkinter lê
         return ctypes.c_uint(0xFF000000 | int(texto[5:7] + texto[3:5] + texto[1:3], 16))
 
+    @staticmethod
+    def cor_certa(texto):
+        return ctypes.c_uint(0xFF000000 | int(texto[1:], 16))
+
+    @classmethod
+    def desenhar(cls, tela, formas, pegar_cor):
+        g, real, ref = cls.gdi, ctypes.c_float, ctypes.byref
+        for tipo, cor, *n in formas:
+            pincel = ctypes.c_void_p()
+            if tipo in ("bola", "poligono"):
+                g.GdipCreateSolidFill(pegar_cor(cor), ref(pincel))
+                if tipo == "bola":
+                    x, y, r = n
+                    g.GdipFillEllipse(tela, pincel, real(x - r), real(y - r), real(2 * r), real(2 * r))
+                else:
+                    pontos = (PontoF * len(n))(*n)
+                    g.GdipFillPolygon(tela, pincel, pontos, len(n), 0)
+                g.GdipDeleteBrush(pincel)
+                continue
+            g.GdipCreatePen1(pegar_cor(cor), real(n[0]), 2, ref(pincel))
+            if tipo == "linha":
+                g.GdipSetPenStartCap(pincel, 2)
+                g.GdipSetPenEndCap(pincel, 2)
+                g.GdipDrawLine(tela, pincel, *map(real, n[1:]))
+            elif tipo == "arcos":  # vários iguais: espessura, x, y, raio, abertura, inícios
+                _, x, y, r, abertura, inicios = n
+                for inicio in inicios:
+                    g.GdipDrawArc(tela, pincel, real(x - r), real(y - r), real(2 * r), real(2 * r), real(inicio), real(abertura))
+            else:  # arco: espessura, x, y, raio, início, abertura
+                _, x, y, r, inicio, abertura = n
+                g.GdipDrawArc(tela, pincel, real(x - r), real(y - r), real(2 * r), real(2 * r), real(inicio), real(abertura))
+            g.GdipDeletePen(pincel)
+
     @classmethod
     def pintar(cls, largura, altura, fundo, formas):
         if not cls.gdi:
@@ -6368,27 +6402,7 @@ class Suave:
         g.GdipSetSmoothingMode(tela, 4)
         g.GdipSetPixelOffsetMode(tela, 4)
         g.GdipGraphicsClear(tela, cls.cor(fundo))
-        for tipo, cor, *n in formas:
-            pincel = ctypes.c_void_p()
-            if tipo in ("bola", "poligono"):
-                g.GdipCreateSolidFill(cls.cor(cor), ref(pincel))
-                if tipo == "bola":
-                    x, y, r = n
-                    g.GdipFillEllipse(tela, pincel, real(x - r), real(y - r), real(2 * r), real(2 * r))
-                else:
-                    pontos = (PontoF * len(n))(*n)
-                    g.GdipFillPolygon(tela, pincel, pontos, len(n), 0)
-                g.GdipDeleteBrush(pincel)
-                continue
-            g.GdipCreatePen1(cls.cor(cor), real(n[0]), 2, ref(pincel))
-            if tipo == "linha":
-                g.GdipSetPenStartCap(pincel, 2)
-                g.GdipSetPenEndCap(pincel, 2)
-                g.GdipDrawLine(tela, pincel, *map(real, n[1:]))
-            else:  # arco: espessura, x, y, raio, início, abertura
-                _, x, y, r, inicio, abertura = n
-                g.GdipDrawArc(tela, pincel, real(x - r), real(y - r), real(2 * r), real(2 * r), real(inicio), real(abertura))
-            g.GdipDeletePen(pincel)
+        cls.desenhar(tela, formas, cls.cor)
         g.GdipDeleteGraphics(tela)
         g.GdipDisposeImage(figura)
         dados = memoria.raw
@@ -6505,6 +6519,7 @@ class Contorno:
         if not Suave.gdi:
             Suave.iniciar()
         self.g = ctypes.WinDLL("gdiplus")
+        self.medida, self.paradas = None, {}
 
     def contorno(self, x, y, largura, altura, raio):
         caminho, lado, real = ctypes.c_void_p(), 2 * raio, ctypes.c_float
@@ -6517,16 +6532,16 @@ class Contorno:
     def riscar(self, tela, caminho, espessura, cor, forca, luz=None):
         """Contorna a barra. Com "luz" (x, y, alcance), a cor só aparece perto daquele ponto e some aos poucos."""
         ref, real = ctypes.byref, ctypes.c_float
-        pena, pincel, roda = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        pena, pincel = ctypes.c_void_p(), ctypes.c_void_p()
         rgb = int(cor[1:], 16)
         cheia = ctypes.c_uint(int(255 * max(0, min(1, forca))) << 24 | rgb)
         if not luz:
             self.g.GdipCreatePen1(cheia, real(espessura), 2, ref(pena))
         else:
             x, y, alcance = luz
-            self.g.GdipCreatePath(0, ref(roda))
-            self.g.GdipAddPathEllipse(roda, real(x - alcance), real(y - alcance), real(2 * alcance), real(2 * alcance))
-            self.g.GdipCreatePathGradientFromPath(roda, ref(pincel))
+            # Um losango: na borda parece igual a um círculo e custa a metade
+            pontas = (PontoF * 4)((x - alcance, y), (x, y - alcance), (x + alcance, y), (x, y + alcance))
+            self.g.GdipCreatePathGradient(pontas, 4, 4, ref(pincel))
             self.g.GdipSetPathGradientCenterColor(pincel, cheia)
             self.g.GdipSetPathGradientSurroundColorsWithCount(pincel, ref(ctypes.c_uint(rgb)), ref(ctypes.c_int(1)))
             self.g.GdipCreatePen2(pincel, real(espessura), 2, ref(pena))
@@ -6534,7 +6549,6 @@ class Contorno:
         self.g.GdipDeletePen(pena)
         if luz:
             self.g.GdipDeleteBrush(pincel)
-            self.g.GdipDeletePath(roda)
 
     @staticmethod
     def ponto(volta, largura, altura):
@@ -6546,7 +6560,7 @@ class Contorno:
             anda -= lado
         return 0, 0
 
-    def compor(self, pontos, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0, atras=None, miolo=FUNDO):
+    def compor(self, pontos, largura, altura, raio, cor, brilho=0.0, clarao=0.0, atras=None, miolo=FUNDO):
         """Desenha na memória "pontos", com a sobra em volta. "atras": cor do fundo, quando não é para ficar transparente."""
         m, ref, g = self.SOBRA, ctypes.byref, self.g
         total = largura + 2 * m, altura + 2 * m
@@ -6563,15 +6577,9 @@ class Contorno:
             self.riscar(tela, sombra, espessura, "#000000", 0.08)
         g.GdipDeletePath(sombra)
         caminho = self.contorno(m, m, largura, altura, raio)
-        luz = None
-        if volta is not None:
-            a, b = self.ponto(volta, largura, altura)
-            luz = m + a, m + b, max(110, largura * 0.42)
         for espessura, parte in ((5, 1), (11, 0.7), (18, 0.45), (26, 0.28), (35, 0.15)):  # mais fraco longe da borda
             if brilho + clarao > 0.01:
                 self.riscar(tela, caminho, espessura, cor, parte * (0.05 * brilho + 0.13 * clarao))
-        for espessura, parte in ((7, 1), (17, 0.6), (30, 0.3)) if luz else ():  # a luz é o que mais pesa: menos camadas
-            self.riscar(tela, caminho, espessura, cor, parte * (0.14 + 0.11 * brilho), luz)
         pincel = ctypes.c_void_p()
         g.GdipCreateSolidFill(ctypes.c_uint(0xFF000000 | int(miolo[1:], 16)), ref(pincel))
         g.GdipFillPath(tela, pincel, caminho)
@@ -6579,11 +6587,35 @@ class Contorno:
         self.riscar(tela, caminho, 1.2, "#ffffff", 0.13)
         if clarao > 0.01:
             self.riscar(tela, caminho, 3, cor, clarao)
-        if luz:
-            self.riscar(tela, caminho, 2.4, "#f2fdff", 1, luz)
         g.GdipDeletePath(caminho)
         g.GdipDeleteGraphics(tela)
         g.GdipDisposeImage(figura)
+
+    def quadro(self, tela, pontos, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0, **cores):
+        """Um quadro da animação. A pílula parada é desenhada uma vez e copiada; a cada quadro só muda a luz."""
+        m, g = self.SOBRA, self.g
+        total = (largura + 2 * m) * (altura + 2 * m) * 4
+        brilho, clarao = round(brilho * 6) / 6, round(clarao, 2)
+        if self.medida != (largura, altura):
+            self.medida, self.paradas = (largura, altura), {}
+        if clarao > 0 or brilho not in self.paradas:
+            ctypes.memset(pontos, 0, total)
+            self.compor(pontos, largura, altura, raio, cor, brilho, clarao, **cores)
+            if not clarao:
+                self.paradas[brilho] = ctypes.string_at(pontos, total)
+        else:
+            ctypes.memmove(pontos, self.paradas[brilho], total)
+        if volta is None:
+            return
+        x, y = self.ponto(volta, largura, altura)
+        luz = m + x, m + y, max(110, largura * 0.42)
+        caminho = self.contorno(m, m, largura, altura, max(1, min(raio, altura / 2, largura / 2)))
+        g.GdipSetClipPath(tela, caminho, 4)  # o brilho fica só do lado de fora
+        for espessura, parte in ((9, 0.9), (26, 0.45)):
+            self.riscar(tela, caminho, espessura, cor, parte * (0.18 + 0.14 * brilho), luz)
+        g.GdipResetClip(tela)
+        self.riscar(tela, caminho, 2.4, "#f2fdff", 1, luz)
+        g.GdipDeletePath(caminho)
 
     def imagem(self, largura, altura, raio, cor, **resto):
         """A mesma pílula, pronta para um canvas de fundo FUNDO."""
@@ -6596,23 +6628,129 @@ class Contorno:
         return b"P6 %d %d 255\n" % total + bytes(dados)
 
 
-def onda_de_voz(nivel, estado, altura, cor):
+def onda_de_voz(nivel, estado, altura, cor, tempo):
     """Cinco riscos que tremem com a voz de quem está falando; em silêncio viram pontinhos.
-    Recebe a força do quadro anterior e devolve a nova, com o desenho."""
+    Recebe a força do quadro anterior, feito há "tempo" segundos, e devolve a nova, com o desenho."""
     agora, forca = time.monotonic(), 0.0
     if estado == "fala":
         forca = locutor.nivel if locutor and locutor.estado else 0.0
     elif estado == "ouvindo" and Escuta.atual:
         forca = Escuta.atual.forca()
-    nivel += (forca - nivel) * (0.6 if forca > nivel else 0.22)  # sobe rápido e desce macio
+    nivel += (forca - nivel) * (1 - math.exp(-tempo * (40 if forca > nivel else 11)))  # sobe rápido e desce macio
     formas = []
     for i, peso in enumerate((0.6, 0.85, 1.0, 0.8, 0.55)):
-        meia = (altura / 2 - 2) * nivel * peso * (0.62 + 0.38 * math.sin(agora * (17 + 3.1 * i) + i * 1.9))
+        meia = (altura / 2 - 2) * nivel * peso * (0.62 + 0.38 * math.sin(agora * (23 + 3.7 * i) + i * 1.9))
         if estado == "pensando":  # uma ondinha passando pelos pontos
-            meia = 4 * max(0.0, math.sin(agora * 6 - i * 0.8))
+            meia = 4 * max(0.0, math.sin(agora * 9 - i * 0.8))
         x, meia = 4 + 7 * i, max(0.05, meia)
         formas.append(("linha", cor, 3, x, altura / 2 - meia, x, altura / 2 + meia))
     return nivel, formas
+
+
+class Superficie:
+    """Memória de desenho do Windows, com o GDI+ por cima. Copiar dela para a tela custa quase nada."""
+    gdi32 = user32 = None
+
+    @classmethod
+    def iniciar(cls):
+        # Cópias só desta classe: os tipos declarados aqui não mudam as chamadas do resto do programa
+        cls.gdi32, cls.user32 = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+        p, n, u = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
+        for funcao, volta, tipos in (
+                (cls.gdi32.CreateCompatibleDC, p, [p]), (cls.gdi32.CreateDIBSection, p, [p, p, u, p, p, u]),
+                (cls.gdi32.SelectObject, p, [p, p]), (cls.gdi32.DeleteObject, n, [p]),
+                (cls.gdi32.BitBlt, n, [p, n, n, n, n, p, n, n, u]), (cls.user32.GetDC, p, [p]), (cls.user32.ReleaseDC, n, [p, p]),
+                (cls.user32.UpdateLayeredWindow, n, [p, p, p, p, p, p, u, p, u])):
+            funcao.restype, funcao.argtypes = volta, tipos
+
+    def __init__(self):
+        if not self.gdi32:
+            self.iniciar()
+        if not Suave.gdi:
+            Suave.iniciar()
+        self.dc = self.gdi32.CreateCompatibleDC(None)
+        self.tamanho, self.mapa, self.antigo, self.guardado = None, None, None, None
+
+    def preparar(self, largura, altura):
+        """A memória só é refeita quando o tamanho muda."""
+        if self.tamanho == (largura, altura):
+            return
+        g, ref = Suave.gdi, ctypes.byref
+        if self.mapa:
+            g.GdipDeleteGraphics(self.tela)
+            g.GdipDisposeImage(self.figura)
+            self.gdi32.SelectObject(self.dc, self.antigo)
+            self.gdi32.DeleteObject(self.mapa)
+            self.mapa = self.tamanho = None
+        cabecalho = struct.pack("<IiiHHIIiiII", 40, largura, -altura, 1, 32, 0, 0, 0, 0, 0, 0)
+        self.pontos, self.figura, self.tela = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        self.mapa = self.gdi32.CreateDIBSection(self.dc, cabecalho, 0, ref(self.pontos), None, 0)
+        if not self.mapa:
+            raise OSError("sem memória para a animação")
+        self.antigo = self.gdi32.SelectObject(self.dc, self.mapa)
+        g.GdipCreateBitmapFromScan0(largura, altura, largura * 4, 0xE200B, self.pontos, ref(self.figura))
+        g.GdipGetImageGraphicsContext(self.figura, ref(self.tela))
+        g.GdipSetSmoothingMode(self.tela, 4)
+        g.GdipSetPixelOffsetMode(self.tela, 4)
+        self.tamanho = largura, altura
+
+    def copiar(self, janela, largura, altura, x=0, y=0):
+        """Mostra o pedaço que começa em (x, y) dentro de uma janela."""
+        destino = self.user32.GetDC(janela)
+        if destino:
+            self.gdi32.BitBlt(destino, 0, 0, largura, altura, self.dc, x, y, 0x00CC0020)
+            self.user32.ReleaseDC(janela, destino)
+
+    def mostrar(self, janela, largura, altura, fundo, formas, paradas=()):
+        """"paradas": formas que nunca mudam, desenhadas uma vez só e copiadas a cada quadro."""
+        self.preparar(largura, altura)
+        if paradas and self.guardado and self.guardado[0] == (largura, altura, paradas):
+            ctypes.memmove(self.pontos, self.guardado[1], largura * altura * 4)
+        else:
+            Suave.gdi.GdipGraphicsClear(self.tela, Suave.cor_certa(fundo))
+            Suave.desenhar(self.tela, paradas, Suave.cor_certa)
+            if paradas:
+                self.guardado = (largura, altura, paradas), ctypes.string_at(self.pontos, largura * altura * 4)
+        Suave.desenhar(self.tela, formas, Suave.cor_certa)
+        self.copiar(janela, largura, altura)
+
+
+class Motor:
+    """Faz as animações em sincronia com o monitor (60, 144, 165, 240 Hz...), sem esperar pelo resto do programa.
+    Cada desenhista é chamado a cada quadro com (relógio, segundos desde o último, número do quadro) e devolve True se está se mexendo."""
+    def __init__(self):
+        self.desenhistas, self.vivo, self.na_frente = [], True, True
+        threading.Thread(target=self.rodar, daemon=True).start()
+
+    def rodar(self):
+        try:
+            esperar_monitor = ctypes.WinDLL("dwmapi").DwmFlush
+        except (OSError, AttributeError):
+            esperar_monitor = lambda: 1
+        antes, numero, meu = time.perf_counter(), 0, os.getpid()
+        while self.vivo:
+            if esperar_monitor():
+                time.sleep(0.015)
+            agora = time.perf_counter()
+            if agora - antes < 0.002:  # com a tela desligada o Windows não espera
+                time.sleep(0.015)
+                agora = time.perf_counter()
+            tempo, antes = min(0.1, agora - antes), agora
+            numero += 1
+            if numero % 30 == 0:
+                try:
+                    self.na_frente = win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[1] == meu
+                except win32gui.error:
+                    self.na_frente = False
+            mexeu = False
+            for desenhista in tuple(self.desenhistas):
+                try:
+                    mexeu = desenhista(agora, tempo, numero) or mexeu
+                except Exception as erro:  # um desenho com problema não pode parar os outros nem o programa
+                    self.desenhistas.remove(desenhista)
+                    print(f"(Uma animação parou: {type(erro).__name__}.)")
+            if not mexeu:
+                time.sleep(0.03)  # nada à vista: descansa
 
 
 class Halo(Contorno):
@@ -6620,54 +6758,27 @@ class Halo(Contorno):
     O tkinter só sabe deixar um ponto todo visível ou todo invisível, por isso ela é desenhada direto pelo Windows."""
     def __init__(self):
         super().__init__()
-        # Cópias só desta classe: os tipos declarados aqui não mudam as chamadas do resto do programa
-        self.gdi32, self.user32 = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
-        ponteiro, inteiro = ctypes.c_void_p, ctypes.c_int
-        for funcao, volta, tipos in (
-                (self.gdi32.CreateCompatibleDC, ponteiro, [ponteiro]),
-                (self.gdi32.CreateDIBSection, ponteiro, [ponteiro, ponteiro, ctypes.c_uint, ponteiro, ponteiro, ctypes.c_uint]),
-                (self.gdi32.SelectObject, ponteiro, [ponteiro, ponteiro]), (self.gdi32.DeleteObject, inteiro, [ponteiro]),
-                (self.gdi32.DeleteDC, inteiro, [ponteiro]),
-                (self.user32.UpdateLayeredWindow, inteiro, [ponteiro, ponteiro, ponteiro, ponteiro, ponteiro, ponteiro,
-                                                            ctypes.c_uint, ponteiro, ctypes.c_uint])):
-            funcao.restype, funcao.argtypes = volta, tipos
         estilo = (win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW
                   | 0x08000000)  # o último: nunca rouba o foco
         self.janela = win32gui.CreateWindowEx(estilo, "Static", "", win32con.WS_POPUP, 0, 0, 1, 1, 0, 0, 0, None)
-        self.dc = self.gdi32.CreateCompatibleDC(None)
-        self.tamanho, self.mapa, self.antigo, self.visivel = None, None, None, False
+        self.superficie, self.visivel, self.vez = Superficie(), False, threading.Lock()
 
-    def preparar(self, largura, altura):
-        """Memória da imagem; só é refeita quando o tamanho muda."""
-        if self.tamanho == (largura, altura):
-            return
-        self.soltar()
-        cabecalho = struct.pack("<IiiHHIIiiII", 40, largura, -altura, 1, 32, 0, 0, 0, 0, 0, 0)
-        self.pontos = ctypes.c_void_p()
-        self.mapa = self.gdi32.CreateDIBSection(self.dc, cabecalho, 0, ctypes.byref(self.pontos), None, 0)
-        if not self.mapa:
-            raise OSError("sem memória para o brilho da barra")
-        self.antigo = self.gdi32.SelectObject(self.dc, self.mapa)
-        self.tamanho = largura, altura
-
-    def soltar(self):
-        if self.mapa:
-            self.gdi32.SelectObject(self.dc, self.antigo)
-            self.gdi32.DeleteObject(self.mapa)
-        self.mapa = self.tamanho = None
-
-    def desenhar(self, acima, x, y, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0):
+    def desenhar(self, acima, x, y, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0, mover=True):
         """"volta": onde está a luz (None: sem luz). "brilho": força do brilho em volta. "clarao": contorno todo aceso."""
         m = self.SOBRA
         largura, altura = round(largura), round(altura)
         total = largura + 2 * m, altura + 2 * m
-        self.preparar(*total)
-        ctypes.memset(self.pontos, 0, total[0] * total[1] * 4)
-        self.compor(self.pontos, largura, altura, raio, cor, volta, brilho, clarao)
         lugar, medida, origem = (ctypes.c_long * 2)(round(x) - m, round(y) - m), (ctypes.c_long * 2)(*total), (ctypes.c_long * 2)(0, 0)
         mistura = (ctypes.c_ubyte * 4)(0, 0, 255, 1)
-        if not self.user32.UpdateLayeredWindow(self.janela, None, lugar, medida, self.dc, origem, 0, mistura, 2):
-            raise OSError("o Windows não desenhou o brilho da barra")
+        with self.vez:  # a barra desenha enquanto muda de tamanho; parada, quem desenha é o motor
+            if not mover and (not self.visivel or self.superficie.tamanho != total):
+                return  # a barra mudou ou sumiu neste instante
+            self.superficie.preparar(*total)
+            self.quadro(self.superficie.tela, self.superficie.pontos, largura, altura, raio, cor, volta, brilho, clarao)
+            # Sem mover, o Windows não manda avisos para a janela, e o motor nunca fica esperando por ela
+            if not Superficie.user32.UpdateLayeredWindow(self.janela, None, lugar if mover else None, medida if mover else None,
+                                                         self.superficie.dc, origem, 0, mistura, 2):
+                raise OSError("o Windows não desenhou o brilho da barra")
         if not self.visivel:
             self.visivel = True
             win32gui.ShowWindow(self.janela, win32con.SW_SHOWNOACTIVATE)
@@ -6692,7 +6803,7 @@ class Barra:
     CAIXA = "#13283c"
     AVISO = 32  # altura da linha "pode continuar"
 
-    def __init__(self, raiz, ao_clicar, ao_encerrar):
+    def __init__(self, raiz, ao_clicar, ao_encerrar, motor=None, motor_luz=None):
         self.topo = tk.Toplevel(raiz, bg=self.TRANSPARENTE)
         self.topo.withdraw()
         self.topo.overrideredirect(True)
@@ -6708,7 +6819,7 @@ class Barra:
         self.tamanho = self.alvo = (120, 8)
         self.some_em = None
         self.visivel = self.seguindo = False
-        self.passo = 0
+        self.antes = 0.0
         self.desenhado = None  # o que já está na tela, para não redesenhar à toa
         self.pulso = self.onda = None
         self.nivel, self.acendeu, self.volta = 0.0, 0.0, 0.0
@@ -6716,6 +6827,17 @@ class Barra:
             self.halo = Halo()
         except (OSError, AttributeError, win32gui.error):
             self.halo = None  # sem o brilho, a barra continua funcionando
+        # Reator e onda de voz são janelinhas que o motor pinta
+        self.quadros, self.pintura = {}, Superficie()
+        for nome in ("pulso", "onda"):
+            item = self.quadros[nome] = tk.Frame(self.tela, bg=FUNDO, cursor="hand2")
+            item.janela = item.winfo_id()
+            item.bind("<Button-1>", lambda evento, item=item: self.clicou(types.SimpleNamespace(
+                x=evento.x + item.winfo_x(), y=evento.y + item.winfo_y())))
+        self.brilhando = None  # o que o motor precisa para o halo, com a barra parada
+        motor = motor or Motor()
+        motor.desenhistas.append(self.quadro)
+        (motor_luz or motor).desenhistas.append(self.quadro_luz)
 
     def clicou(self, evento):
         """Clique numa manchete abre a notícia; no X, encerra a conversa; no resto da barra, abre o Jarvis."""
@@ -6802,10 +6924,11 @@ class Barra:
         if not self.visivel:
             return
         agora = time.monotonic()
-        self.passo = int(agora * 40)
+        tempo, self.antes = min(0.1, agora - self.antes), agora
         saindo = self.some_em is not None and time.time() > self.some_em
         alvo = (120, 0) if saindo else self.alvo
-        self.tamanho = tuple(a if abs(a - t) < 2 else t + (a - t) * 0.3 for t, a in zip(self.tamanho, alvo))
+        parte = 1 - math.exp(-tempo * 15)
+        self.tamanho = tuple(a if abs(a - t) < 2 else t + (a - t) * parte for t, a in zip(self.tamanho, alvo))
         if saindo and self.tamanho[1] < 4:
             self.esconder()
             return
@@ -6815,33 +6938,63 @@ class Barra:
         if mudou:
             self.desenhar(pronto, saindo)
             self.desenhado = cena
-        else:
-            self.mexer()
         viva = not saindo and (self.estado not in self.CARTOES or self.seguindo)  # em conversa: a luz corre no contorno
-        if mudou or viva:
-            self.iluminar(viva, agora)
-        self.topo.after(33 if viva or not pronto else 50, self.animar)
+        if mudou:
+            self.brilhando = None
+            self.iluminar(viva)
+        if pronto and viva and self.halo:
+            self.brilhando = self.tamanho
+        self.topo.after(30 if pronto else 8, self.animar)
 
-    def iluminar(self, viva, agora):
-        if not self.halo:
+    def iluminar(self, viva, tamanho=None):
+        """Brilho em volta da barra. Com "tamanho", é o motor quem está chamando."""
+        halo = self.halo
+        if not halo:
             return
-        largura, altura = self.tamanho
+        largura, altura = tamanho or self.tamanho
         falando = self.estado == "fala" and not self.seguindo
-        self.volta += 0.016 if self.estado == "pensando" else 0.008
-        clarao = max(0.0, 1 - (agora - self.acendeu) / 0.7) if viva and not falando else 0.0
+        clarao = max(0.0, 1 - (time.monotonic() - self.acendeu) / 0.5) if viva and not falando else 0.0
         try:
-            self.tela.update_idletasks()  # a barra e o brilho mudam de tamanho juntos
-            self.halo.desenhar(int(self.topo.wm_frame(), 16), self.x + (self.LARGURA - largura) / 2, self.DISTANCIA, largura, altura,
-                               self.RAIO, AZUL, self.volta if viva else None, 0.35 + self.nivel if viva else 0.0, clarao)
+            if not tamanho:
+                self.tela.update_idletasks()  # a barra e o brilho mudam de tamanho juntos
+            halo.desenhar(0 if tamanho else int(self.topo.wm_frame(), 16), self.x + (self.LARGURA - largura) / 2, self.DISTANCIA, largura, altura,
+                          self.RAIO, AZUL, self.volta if viva else None, 0.35 + self.nivel if viva else 0.0, clarao, mover=not tamanho)
         except (OSError, win32gui.error, tk.TclError):
-            if self.halo:
-                self.halo.esconder()
-            self.halo = self.desenhado = None
+            self.halo = self.desenhado = self.brilhando = None
+            if not tamanho:
+                halo.esconder()
+
+    def quadro(self, agora, tempo, numero):
+        """Um quadro da animação, chamado pelo motor."""
+        if not self.visivel:
+            return False
+        estado, pulso, onda, brilhando = self.estado, self.pulso, self.onda, self.brilhando
+        if estado is None:
+            return False
+        self.volta += tempo / (1.3 if estado == "pensando" else 2.6)
+        if pulso:
+            raio = pulso
+            meio, r = raio + 2, raio * (0.42 + 0.14 * math.sin(agora * 9))
+            self.pintura.mostrar(self.quadros["pulso"].janela, meio * 2, meio * 2, FUNDO, (("arco", AZUL, 2, meio, meio, raio, 0, 360), ("bola", "#bff3ff", meio, meio, r)))
+        if onda:
+            altura, cor = onda
+            self.nivel, riscos = onda_de_voz(self.nivel, "ouvindo" if self.seguindo else estado, altura, cor, tempo)
+            self.pintura.mostrar(self.quadros["onda"].janela, 36, altura, FUNDO, riscos)
+        return True
+
+    def quadro_luz(self, agora, tempo, numero):
+        """A luz que corre no contorno. Fica em outro motor: é o que mais pesa, e assim não atrasa o resto."""
+        brilhando = self.brilhando
+        if not self.visivel or not brilhando:
+            return False
+        if numero % 3 == 1:  # não precisa de tantos quadros
+            self.iluminar(True, brilhando)
+        return True
 
     def desenhar(self, pronto, saindo=False):
         c, (largura, altura) = self.tela, self.tamanho
         c.delete("all")
-        self.pulso = self.onda = None
+        antes, self.pulso, self.onda = (self.pulso, self.onda), None, None
         x1, x2 = (self.LARGURA - largura) / 2, (self.LARGURA + largura) / 2
         # As bordas lisas são do halo; aqui fica só o miolo, um pouco menor
         borda = 2 if self.halo else 0
@@ -6863,29 +7016,19 @@ class Barra:
                 c.create_text(x1 + 64, y, text="ouvindo... pode falar", anchor="w", fill=AZUL, font=("Segoe UI", 9, "bold"))
                 if self.estado != "pesquisa":  # o cartão da pesquisa já tem o botão em cima
                     self.pintar_encerrar(x2 - 16, y)
+        for nome, tinha, tem in zip(("pulso", "onda"), antes, (self.pulso, self.onda)):
+            if tinha and not tem:
+                self.quadros[nome].place_forget()
 
     def reator(self, x, y, raio):
         lado = raio * 2 + 4
-        self.pulso = self.tela.create_image(round(x) - lado // 2, round(y) - lado // 2, anchor="nw"), raio
-        self.mexer()
-
-    def mexer(self):
-        """Move o que já está desenhado, sem recriar nada."""
-        if self.pulso:
-            item, raio = self.pulso
-            r, meio = round(raio * (0.3 + 0.25 * abs(self.passo % 40 - 20) / 20) * 4) / 4, raio + 2
-            self.tela.itemconfig(item, image=figura(self.tela, meio * 2, meio * 2, FUNDO, ("arco", AZUL, 2, meio, meio, raio, 0, 360),
-                                                    ("bola", "#bff3ff", meio, meio, r)))
-        if self.onda:
-            item, altura, cor = self.onda
-            self.nivel, riscos = onda_de_voz(self.nivel, "ouvindo" if self.seguindo else self.estado, altura, cor)
-            self.imagem_onda = figura(self.tela, 36, altura, FUNDO, *riscos, guardar=False)
-            self.tela.itemconfig(item, image=self.imagem_onda)
+        self.quadros["pulso"].place(x=round(x) - lado // 2, y=round(y) - lado // 2, width=lado, height=lado)
+        self.pulso = raio
 
     def ondular(self, x, y, altura, cor):
         """Onda de voz com o centro em (x, y)."""
-        self.onda = self.tela.create_image(round(x) - 18, round(y) - altura // 2, anchor="nw"), altura, cor
-        self.mexer()
+        self.quadros["onda"].place(x=round(x) - 18, y=round(y) - altura // 2, width=36, height=altura)
+        self.onda = altura, cor
 
     def pintar_encerrar(self, x, y):
         """Botão de encerrar a conversa, terminando em x."""
@@ -7075,14 +7218,14 @@ class Janela:
         self.caixa_vista = self.escrito_visto = None
         self.volta = self.acendeu = self.nivel_onda = 0.0
         self.avisou = False
-        self.passo = 0
         self.mensagens = []                 # (quem, texto) da conversa
         self.linha = ""                     # pedaço de print() ainda sem fim de linha
         self.clima = None                   # None: buscando; {}: sem previsão
         self.painel_em = 0
         self.painel_visto = None            # o que o painel mostra agora
         self.conversa_velha = False         # há mensagem nova ainda não desenhada
-        self.aneis = self.nucleo = None     # partes do reator que se movem
+        self.reator_visto = self.caixa_cena = None  # o que o motor de animação desenha agora
+        self.giro = 0.0
         self.nivel = 0.0                    # força da voz, suavizada
         self.fala_vista = ()                # o que a faixa de voz mostra agora
         self.ultimo_status = "Iniciando..."
@@ -7140,6 +7283,10 @@ class Janela:
             for evento, cursor in (("<Enter>", "hand2"), ("<Leave>", "")):
                 self.fala.tag_bind(nome, evento, lambda evento, cursor=cursor: self.fala.config(cursor=cursor))
         self.contorno = Contorno()
+        # A borda da caixa e a onda de voz são janelinhas que o motor de animação pinta
+        self.bordas = [tk.Frame(self.fala, bg=FUNDO) for _ in range(4)]
+        self.quadro_onda = tk.Frame(self.fala, bg=PAINEL)
+        self.janelas_bordas, self.janela_onda = [item.winfo_id() for item in self.bordas], self.quadro_onda.winfo_id()
 
         # Controles que só aparecem enquanto ele fala ou pesquisa
         acoes = tk.Frame(self.direita, bg=FUNDO, height=34)
@@ -7164,7 +7311,10 @@ class Janela:
 
         self.conversa = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0, yscrollincrement=20)
         # A conversa escrita fica guardada: só aparece pelo botão Histórico. No lugar dela, o reator
-        self.centro = tk.Canvas(self.direita, bg=FUNDO, highlightthickness=0)
+        self.centro = tk.Frame(self.direita, bg=FUNDO)
+        self.reator = tk.Frame(self.centro, bg=FUNDO)
+        self.janela_reator = self.reator.winfo_id()
+        self.centro.bind("<Configure>", self.medir_reator)
         self.centro.pack(fill="both", expand=True)
         self.conversa.bind("<Configure>", lambda evento: self.desenhar_conversa())
         self.conversa.bind("<Button-1>", self.clicou_conversa)
@@ -7181,7 +7331,13 @@ class Janela:
         self.mostrar_voz_ligada()
         self.raiz.deiconify()
         self.bandeja = Bandeja(self, icone)
-        self.barra = Barra(self.raiz, self.mostrar, self.encerrar)
+        self.pintura, self.janela_raiz = Superficie(), win32gui.GetAncestor(self.raiz.winfo_id(), 2)
+        self.motor, self.motor_luz = Motor(), Motor()
+        onda, luz = self.desenhar_caixa()
+        self.motor.desenhistas += [self.desenhar_reator, onda]
+        self.motor_luz.desenhistas.append(luz)
+        self.raiz.bind("<Destroy>", lambda evento: [setattr(item, "vivo", False) for item in (self.motor, self.motor_luz)] if evento.widget is self.raiz else None, add="+")
+        self.barra = Barra(self.raiz, self.mostrar, self.encerrar, self.motor, self.motor_luz)
         self.raiz.protocol("WM_DELETE_WINDOW", self.esconder)
         self.raiz.bind("<Unmap>", self.minimizou)
 
@@ -7305,34 +7461,77 @@ class Janela:
             self.dica.place(x=2, y=0) if dica else self.dica.place_forget()
         conversa = bool(pesquisador and pesquisador.em_conversa())
         visto = largura, altura, vez, bool(escrito.strip()), conversa, self.ouvindo
-        if vez == "parado" and visto == self.caixa_vista and self.nivel_onda < 0.02:
-            return  # parada, não gasta nada
-        viva = vez != "parado"
-        self.volta += 0.02 if vez == "pensando" else 0.01
-        clarao = max(0.0, 1 - (time.monotonic() - self.acendeu) / 0.7) if vez == "ouvindo" else 0.0
-        self.nivel_onda, riscos = onda_de_voz(self.nivel_onda, vez, 30, "#f2fdff")
-        self.imagem_caixa = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(
-            largura, altura, 20, AZUL, volta=self.volta if viva else None, brilho=0.35 + self.nivel_onda if viva else 0.0, clarao=clarao, miolo=PAINEL))
-        self.imagem_onda = figura(c, 36, 30, PAINEL, *riscos, guardar=False)
         if visto != self.caixa_vista:
-            self.caixa_vista = visto
+            if self.caixa_vista is None or self.caixa_vista[:2] != visto[:2]:
+                self.imagem_caixa = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(largura, altura, 20, AZUL, miolo=PAINEL))
+                fora, dentro = (largura + 2 * m, altura + 2 * m), m + 10
+                for item, (x, y, a, b) in zip(self.bordas, self.pedacos(*fora, dentro)):
+                    item.place(x=x, y=y, width=a, height=b)
+                self.quadro_onda.place(x=m + largura - 98, y=m + altura - 42, width=36, height=30)
+            self.caixa_vista, self.caixa_cena = visto, (largura, altura, vez)
             c.delete("desenho")
             direita, y = m + largura - 14, m + altura - 27
             c.coords(self.campo, m + lateral, m + 16)
-            c.create_image(0, 0, anchor="nw", tags=("desenho", "caixa"))
+            c.create_image(0, 0, anchor="nw", image=self.imagem_caixa, tags=("desenho", "caixa"))
             circulo(c, m + lateral + 6, y, 4.5, PAINEL, {"parado": "#2b6a86" if self.ouvindo else "#4a5a66"}.get(vez) or Barra.LUZES[vez], tags="desenho")
             c.create_text(m + lateral + 18, y, anchor="w", fill=APAGADO, font=("Segoe UI", 9), tags="desenho", text={
                 "ouvindo": "Ouvindo você", "pensando": "Pensando", "fala": "Respondendo"}.get(vez, "Microfone ligado" if self.ouvindo else "Microfone desligado"))
             circulo(c, direita - 16, y, 16, PAINEL, AZUL if escrito.strip() else BOLHA, tags=("desenho", "enviar"))
             c.create_text(direita - 16, y, text="\ue74a", fill=FUNDO if escrito.strip() else APAGADO, font=("Segoe MDL2 Assets", 11), tags=("desenho", "enviar"))
-            c.create_image(direita - 84, y - 15, anchor="nw", tags=("desenho", "onda"))
             if conversa:
                 texto = c.create_text(direita - 112, y, text="✕  Encerrar", anchor="e", fill="#ffb4a8", font=("Segoe UI", 9), tags=("desenho", "encerrar"))
                 a, _, b, _ = c.bbox(texto)
                 caixa_redonda(c, a - 11, y - 13, b + 11, y + 13, 13, Barra.CAIXA, tags=("desenho", "encerrar"), fundo=PAINEL)
                 c.tag_raise(texto)
-        c.itemconfig("caixa", image=self.imagem_caixa)
-        c.itemconfig("onda", image=self.imagem_onda)
+
+    @staticmethod
+    def pedacos(largura, altura, dentro):
+        """As quatro faixas da borda: cima, baixo, esquerda e direita."""
+        meio = altura - 2 * dentro
+        return ((0, 0, largura, dentro), (0, altura - dentro, largura, dentro), (0, dentro, dentro, meio), (largura - dentro, dentro, dentro, meio))
+
+    def desenhar_caixa(self):
+        """Prepara os desenhistas da caixa de chat: a onda de voz e a luz que corre na borda."""
+        contorno, borda, onda, m = Contorno(), Superficie(), Superficie(), Contorno.SOBRA
+        pintada_em = {"onda": 0.0, "luz": 0.0}
+
+        def cena(nome, agora):
+            """O que desenhar agora, ou None. Parada, basta repintar de vez em quando."""
+            atual = self.caixa_cena
+            if not atual or not win32gui.IsWindowVisible(self.janela_onda) or win32gui.IsIconic(self.janela_raiz):
+                return None
+            viva = atual[2] != "parado" or self.nivel_onda > 0.02
+            if not viva and agora - pintada_em[nome] < 0.1:
+                return None
+            pintada_em[nome] = agora
+            return (*atual, viva)
+
+        def quadro_onda(agora, tempo, numero):
+            atual = cena("onda", agora)
+            if not atual:
+                return False
+            self.nivel_onda, riscos = onda_de_voz(self.nivel_onda, atual[2], 30, "#f2fdff", tempo)
+            onda.mostrar(self.janela_onda, 36, 30, PAINEL, riscos)
+            return atual[3]
+
+        def quadro_luz(agora, tempo, numero):
+            atual = cena("luz", agora)
+            if not atual:
+                return False
+            largura, altura, vez, viva = atual
+            self.volta += tempo / (1.5 if vez == "pensando" else 3)
+            if viva and numero % 3:
+                return True  # não precisa de tantos quadros
+            total = largura + 2 * m, altura + 2 * m
+            borda.preparar(*total)
+            clarao = max(0.0, 1 - (time.monotonic() - self.acendeu) / 0.5) if vez == "ouvindo" else 0.0
+            ligada = vez != "parado"
+            contorno.quadro(borda.tela, borda.pontos, largura, altura, 20, AZUL, self.volta if ligada else None,
+                            0.35 + self.nivel_onda if ligada else 0.0, clarao, atras=FUNDO, miolo=PAINEL)
+            for janela, (x, y, a, b) in zip(self.janelas_bordas, self.pedacos(*total, m + 10)):
+                borda.copiar(janela, a, b, x, y)
+            return viva
+        return quadro_onda, quadro_luz
 
     def minimizou(self, evento):
         if evento.widget is self.raiz and self.raiz.state() == "iconic" and self.bandeja.ativa:
@@ -7492,7 +7691,7 @@ class Janela:
             self.acompanhar_voz()
             self.desenhar_fala()
             self.desenhar()
-        self.raiz.after(60, self.atualizar)
+        self.raiz.after(25, self.atualizar)
 
     def desenhar_conversa(self):
         c, y = self.conversa, 6
@@ -7835,38 +8034,37 @@ class Janela:
         return topo
 
     def desenhar(self):
-        """O reator se move sempre; o painel da esquerda muda uma vez por segundo."""
-        self.passo += 1
-        if self.centro.winfo_ismapped() and self.centro.winfo_height() > 100:
-            self.desenhar_reator()
+        """O painel da esquerda muda uma vez por segundo. O reator e a caixa de chat quem move é o motor."""
         if time.time() - self.painel_em >= 1:
             self.painel_em = time.time()
             self.desenhar_painel()
 
-    def desenhar_reator(self):
-        """Reator do peito do Homem de Ferro, aceso no meio. Cresce com a janela."""
-        c = self.centro
-        largura, altura = c.winfo_width(), c.winfo_height()
-        raio = max(80, min(200, min(largura, altura) // 2 - 4) // 20 * 20)  # em degraus, para guardar poucos desenhos
-        if not self.nucleo:
-            self.aneis, self.nucleo = c.create_image(0, 0), c.create_image(0, 0)
-        for item in (self.aneis, self.nucleo):
-            c.coords(item, largura // 2, altura // 2)
-        # O desenho se repete a cada 36 graus: bastam 18 quadros, desenhados uma vez só
-        giro, k, lado = self.passo * 2 % 36, raio / 84, raio * 2
-        c.itemconfig(self.aneis, image=figura(
-            c, lado, lado, FUNDO, ("arco", "#12405a", 1.2 * k, raio, raio, 81 * k, 0, 360),
-            *(("arco", AZUL, 6 * k, raio, raio, 72 * k, giro + i * 36, 18) for i in range(10)),
-            ("arco", AZUL, 2 * k, raio, raio, 61 * k, 0, 360), ("arco", "#12405a", 1.2 * k, raio, raio, 55 * k, 0, 360)))
-        pulso = abs(self.passo % 30 - 15) / 30  # de 0 a 1: o brilho do meio
+    def medir_reator(self, evento):
+        raio = max(60, min(200, min(evento.width, evento.height) // 2 - 4))
+        self.reator.place(relx=0.5, rely=0.5, anchor="center", width=raio * 2, height=raio * 2)
+        self.reator_visto = raio
+
+    def desenhar_reator(self, agora, tempo, numero):
+        """Reator do peito do Homem de Ferro, aceso no meio. Cresce com a janela. Chamado pelo motor a cada quadro."""
+        raio = self.reator_visto
+        if not raio or not win32gui.IsWindowVisible(self.janela_reator) or win32gui.IsIconic(self.janela_raiz):
+            return False
+        vezes = 1 if self.motor.na_frente else 3  # com outro programa na frente, gasta um terço
+        if numero % vezes:
+            return True
+        tempo *= vezes
+        self.giro = (self.giro + tempo * 55) % 360
+        pulso = 0.5 + 0.5 * math.sin(agora * 2 * math.pi / 0.8)  # uma piscada a cada 0,8 segundo
         if locutor and locutor.estado == "falando":  # acompanha a voz
-            self.nivel += (locutor.nivel - self.nivel) * 0.5
+            self.nivel += (locutor.nivel - self.nivel) * (1 - math.exp(-tempo * 22))
             pulso = self.nivel
-        pulso, lado = round(min(1, pulso) * 10) / 10, int(96 * k)  # maior que isso, os cantos tapariam os anéis
-        meio, luz = lado / 2, 20 + 8 * pulso
-        c.itemconfig(self.nucleo, image=figura(
-            c, lado, lado, FUNDO, ("arco", AZUL, 2 * k, meio, meio, 61 * k, 0, 360), ("arco", "#12405a", 1.2 * k, meio, meio, 55 * k, 0, 360),
-            *(("bola", cor, meio, meio, (luz + mais) * k) for cor, mais in (("#07182a", 13), ("#0a2a3f", 9), ("#0e4a66", 5), (AZUL, 0), ("#bff3ff", -3)))))
+        k, luz = raio / 84, 20 + 8 * min(1, pulso)
+        self.pintura.mostrar(self.janela_reator, raio * 2, raio * 2, FUNDO, (
+            ("arcos", AZUL, 6 * k, raio, raio, 72 * k, 18, [self.giro + i * 36 for i in range(10)]),
+            *(("bola", cor, raio, raio, (luz + mais) * k) for cor, mais in (("#07182a", 13), ("#0a2a3f", 9), ("#0e4a66", 5), (AZUL, 0), ("#bff3ff", -3)))),
+            paradas=(("arco", "#12405a", 1.2 * k, raio, raio, 81 * k, 0, 360), ("arco", AZUL, 2 * k, raio, raio, 61 * k, 0, 360),
+                     ("arco", "#12405a", 1.2 * k, raio, raio, 55 * k, 0, 360)))
+        return True
 
     def desenhar_painel(self):
         c, largura, altura = self.painel, self.LATERAL, self.painel.winfo_height()
