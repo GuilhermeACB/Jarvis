@@ -6546,7 +6546,7 @@ class Contorno:
             anda -= lado
         return 0, 0
 
-    def compor(self, pontos, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0, atras=None):
+    def compor(self, pontos, largura, altura, raio, cor, volta=None, brilho=0.0, clarao=0.0, atras=None, miolo=FUNDO):
         """Desenha na memória "pontos", com a sobra em volta. "atras": cor do fundo, quando não é para ficar transparente."""
         m, ref, g = self.SOBRA, ctypes.byref, self.g
         total = largura + 2 * m, altura + 2 * m
@@ -6573,7 +6573,7 @@ class Contorno:
         for espessura, parte in ((7, 1), (17, 0.6), (30, 0.3)) if luz else ():  # a luz é o que mais pesa: menos camadas
             self.riscar(tela, caminho, espessura, cor, parte * (0.14 + 0.11 * brilho), luz)
         pincel = ctypes.c_void_p()
-        g.GdipCreateSolidFill(ctypes.c_uint(0xFF000000 | int(FUNDO[1:], 16)), ref(pincel))
+        g.GdipCreateSolidFill(ctypes.c_uint(0xFF000000 | int(miolo[1:], 16)), ref(pincel))
         g.GdipFillPath(tela, pincel, caminho)
         g.GdipDeleteBrush(pincel)
         self.riscar(tela, caminho, 1.2, "#ffffff", 0.13)
@@ -6613,28 +6613,6 @@ def onda_de_voz(nivel, estado, altura, cor):
         x, meia = 4 + 7 * i, max(0.05, meia)
         formas.append(("linha", cor, 3, x, altura / 2 - meia, x, altura / 2 + meia))
     return nivel, formas
-
-
-# Máscara do reator, só a metade direita; a outra é o espelho. De -1 a 1, com o y para baixo
-MASCARA = (("#7d1620", ((0, -1), (0.3, -0.97), (0.56, -0.84), (0.72, -0.56), (0.77, -0.1), (0.75, 0.3), (0.64, 0.62), (0.44, 0.9), (0.22, 1), (0, 1))),
-           ("#b3232e", ((0, -0.94), (0.28, -0.91), (0.51, -0.79), (0.66, -0.53), (0.7, -0.1), (0.68, 0.28), (0.58, 0.58), (0.4, 0.84), (0.2, 0.94), (0, 0.94))),
-           ("#8a5a12", ((0, -0.5), (0.17, -0.54), (0.27, -0.74), (0.47, -0.62), (0.59, -0.3), (0.61, 0.08), (0.52, 0.33), (0.47, 0.6), (0.31, 0.86), (0, 0.89))),
-           ("#f0b93a", ((0, -0.46), (0.19, -0.5), (0.29, -0.69), (0.45, -0.59), (0.55, -0.29), (0.57, 0.07), (0.48, 0.31), (0.43, 0.57), (0.29, 0.82), (0, 0.85))),
-           ("#d39a25", ((0.57, 0.07), (0.48, 0.31), (0.43, 0.57), (0.29, 0.82), (0.25, 0.5), (0.36, 0.24))),
-           ("#3a1a10", ((0.11, -0.03), (0.49, -0.15), (0.52, 0.0), (0.43, 0.1), (0.15, 0.1))))
-OLHO = ((0.16, 0.0), (0.46, -0.09), (0.47, 0.0), (0.41, 0.06), (0.18, 0.06))
-
-
-def mascara(x, y, tamanho, olho):
-    """A máscara do Homem de Ferro, com os olhos na cor pedida."""
-    formas = []
-    for cor, pontos in MASCARA + ((olho, OLHO),):
-        for lado in (1, -1):
-            # A metade esquerda passa um tiquinho do meio, para não aparecer uma emenda
-            formas.append(("poligono", cor, *((x + (lado * a if a else -lado * 0.01) * tamanho, y + b * tamanho) for a, b in pontos)))
-    for a, b, c, d in ((-0.17, 0.52, 0.17, 0.52), (0.17, 0.52, 0.25, 0.57), (-0.17, 0.52, -0.25, 0.57)):  # boca
-        formas.append(("linha", "#6b430c", max(1, tamanho * 0.035), x + a * tamanho, y + b * tamanho, x + c * tamanho, y + d * tamanho))
-    return formas
 
 
 class Halo(Contorno):
@@ -7083,7 +7061,7 @@ class Janela:
     LATERAL = 270     # largura do painel da esquerda
     MAXIMO = 1120     # em telas grandes o conteúdo fica centralizado, sem esticar
     ATALHOS = (("Clima", "\ue706", "previsão do tempo"), ("Notícias", "\ue8a1", "notícias"), ("Tarefas", "\ue73a", "minhas tarefas"))
-    PILULA = 56       # altura da pílula que mostra o que a pessoa fala
+    CAIXA, ENTRELINHA, LINHAS = 74, 22, 5  # caixa de chat: altura sem o texto, de cada linha, e quantas linhas ela cresce
     MUSICA = (("Pausar", "pausa"), ("Continuar", "continua"), ("Próxima", "próxima música"), ("Anterior", "música anterior"))
 
     def __init__(self):
@@ -7093,7 +7071,8 @@ class Janela:
         self.ouvindo = True
         self.pedido, self.pedido_ate = "", None  # o que a pessoa falou, e até quando fica na tela
         self.vez = "parado"                 # parado, ouvindo, pensando ou fala
-        self.pilula_vista = None
+        self.ditado = ""                    # o que a voz escreveu na caixa de chat
+        self.caixa_vista = self.escrito_visto = None
         self.volta = self.acendeu = self.nivel_onda = 0.0
         self.avisou = False
         self.passo = 0
@@ -7141,39 +7120,25 @@ class Janela:
         self.direita = tk.Frame(self.corpo, bg=FUNDO)
         self.direita.pack(side="right", fill="both", expand=True, padx=20, pady=(0, 18))
 
-        # O rodapé entra antes da conversa para nunca sumir da janela
-        rodape = tk.Canvas(self.direita, height=46, bg=FUNDO, highlightthickness=0)
-        rodape.pack(side="bottom", fill="x")
-        self.entrada = tk.Entry(rodape, bg=PAINEL, fg=TEXTO, insertbackground=AZUL, font=("Segoe UI", 11), relief="flat")
-        enviar = Botao(rodape, "Enviar", self.digitado, cor=AZUL, letra=FUNDO)
-        enviar.config(bg=PAINEL)
-        enviar.pintar(AZUL)  # de novo, com os cantos na cor do campo
-
-        def arrumar_rodape(evento):
-            rodape.delete("all")
-            caixa_redonda(rodape, 0, 0, evento.width, 46, 23, fill=PAINEL, outline=BOLHA)
-            largura = int(enviar["width"])
-            rodape.create_window(evento.width - 10, 23, window=enviar, anchor="e")
-            rodape.create_window(20, 23, window=self.entrada, anchor="w", width=evento.width - largura - 40)
-        rodape.bind("<Configure>", arrumar_rodape)
-        self.entrada.bind("<Return>", lambda evento: self.digitado())
-        # Dica dentro do campo, enquanto está vazio
-        escrito = self.escrito = tk.StringVar(self.raiz)
-        self.entrada.config(textvariable=escrito)
-        dica = tk.Label(self.entrada, text="Digite um pedido ou diga \"Jarvis\"", bg=PAINEL, fg=APAGADO, font=("Segoe UI", 11),
-                        cursor="xterm", bd=0, padx=0, pady=0)
-        dica.place(x=3, rely=0.5, anchor="w")
-        dica.bind("<Button-1>", lambda evento: self.entrada.focus_set())
-        self.entrada.bind("<Key>", lambda evento: aquecer() if evento.char.strip() else None, add="+")
-        escrito.trace_add("write", lambda *nada: dica.place_forget() if escrito.get() else dica.place(x=3, rely=0.5, anchor="w"))
-
-        # O que a pessoa está falando, com a mesma onda de voz da barra do topo
-        self.fala = tk.Canvas(self.direita, height=self.PILULA + 2 * Contorno.SOBRA, bg=FUNDO, highlightthickness=0)
+        # Caixa de chat: o que a pessoa fala vai sendo escrito nela, e é nela também que se digita.
+        # Entra antes do resto para nunca sumir da janela
+        self.fala = tk.Canvas(self.direita, height=self.CAIXA + self.ENTRELINHA + 2 * Contorno.SOBRA, bg=FUNDO, highlightthickness=0)
         self.fala.pack(side="bottom", fill="x")
-        self.fala.bind("<Configure>", lambda evento: setattr(self, "pilula_vista", None))
-        self.fala.tag_bind("encerrar", "<Button-1>", lambda evento: self.encerrar())
-        for evento, cursor in (("<Enter>", "hand2"), ("<Leave>", "")):
-            self.fala.tag_bind("encerrar", evento, lambda evento, cursor=cursor: self.fala.config(cursor=cursor))
+        self.entrada = tk.Text(self.fala, bg=PAINEL, fg=TEXTO, insertbackground=AZUL, font=("Segoe UI", 12), relief="flat", bd=0,
+                               highlightthickness=0, padx=0, pady=0, wrap="word", height=1, undo=True)
+        self.campo = self.fala.create_window(0, 0, window=self.entrada, anchor="nw")
+        self.entrada.bind("<Return>", lambda evento: (self.digitado(), "break")[1])
+        self.entrada.bind("<Shift-Return>", lambda evento: None)  # pula linha, sem enviar
+        self.entrada.bind("<Key>", lambda evento: aquecer() if evento.char.strip() else None, add="+")
+        # Dica dentro da caixa, enquanto está vazia
+        self.dica = tk.Label(self.entrada, bg=PAINEL, fg=APAGADO, font=("Segoe UI", 12), cursor="xterm", bd=0, padx=0, pady=0)
+        self.dica.bind("<Button-1>", lambda evento: self.entrada.focus_set())
+        self.fala.bind("<Configure>", lambda evento: setattr(self, "caixa_vista", None))
+        self.fala.tag_bind("caixa", "<Button-1>", lambda evento: self.entrada.focus_set())
+        for nome, acao in (("encerrar", self.encerrar), ("enviar", self.digitado)):
+            self.fala.tag_bind(nome, "<Button-1>", lambda evento, acao=acao: acao())
+            for evento, cursor in (("<Enter>", "hand2"), ("<Leave>", "")):
+                self.fala.tag_bind(nome, evento, lambda evento, cursor=cursor: self.fala.config(cursor=cursor))
         self.contorno = Contorno()
 
         # Controles que só aparecem enquanto ele fala ou pesquisa
@@ -7257,9 +7222,18 @@ class Janela:
         self.comecar_pedido("toca ")
 
     def comecar_pedido(self, texto):
-        self.escrito.set(texto)
+        self.escrever(texto)
+        self.ditado = ""
         self.entrada.focus_set()
-        self.entrada.icursor("end")
+
+    def escrito(self):
+        return self.entrada.get("1.0", "end-1c")
+
+    def escrever(self, texto):
+        self.entrada.delete("1.0", "end")
+        self.entrada.insert("1.0", texto)
+        self.entrada.mark_set("insert", "end")
+        self.entrada.see("end")
 
     def arrumar(self, evento):
         """Centraliza o conteúdo quando a janela é larga."""
@@ -7287,6 +7261,8 @@ class Janela:
             self.vez = "ouvindo"
         elif estado == "pensando":
             self.vez = "pensando"
+            if not self.pedido:
+                return  # foi digitado: a caixa já ficou livre para o próximo
         else:
             self.vez = "fala"
             return
@@ -7298,45 +7274,64 @@ class Janela:
         self.pedido_ate = self.pedido_ate or time.monotonic() + 5  # dá tempo de ler antes de sumir
 
     def desenhar_fala(self):
-        c, m = self.fala, Contorno.SOBRA
+        """A caixa de chat: escreve nela o que a pessoa fala e desenha a onda de voz e a luz do contorno."""
+        c, m, lateral = self.fala, Contorno.SOBRA, 20
         if c.winfo_width() < 300:
             return  # ainda sem tamanho
         if self.pedido_ate and time.monotonic() > self.pedido_ate:
             self.pedido, self.pedido_ate = "", None
+        dito, escrito = self.pedido[:1].upper() + self.pedido[1:], self.escrito()
+        if dito != self.ditado:
+            if escrito == self.ditado:  # se a pessoa digitou ou corrigiu alguma coisa, não mexe
+                self.escrever(dito)
+                escrito = dito
+            self.ditado = dito
         vez = "fala" if locutor and locutor.estado == "falando" else self.vez
+        largura = c.winfo_width() - 2 * m
+        if (escrito, largura) != self.escrito_visto:  # a caixa cresce com o texto
+            self.escrito_visto = escrito, largura
+            c.itemconfig(self.campo, width=largura - 2 * lateral)
+            self.entrada.update_idletasks()
+            linhas = (self.entrada.count("1.0", "end-1c", "displaylines") or (0,))
+            self.linhas = min(self.LINHAS, 1 + (linhas if isinstance(linhas, int) else linhas[0]))
+            c.itemconfig(self.campo, height=self.linhas * self.ENTRELINHA)
+            self.entrada.see("insert")
+        altura = self.CAIXA + self.linhas * self.ENTRELINHA
+        if int(c["height"]) != altura + 2 * m:
+            c.config(height=altura + 2 * m)
+        dica = "" if escrito else "Pode falar..." if vez == "ouvindo" else "Digite um pedido ou diga \"Jarvis\"" if self.ouvindo else "Digite um pedido"
+        if dica != self.dica["text"]:
+            self.dica.config(text=dica)
+            self.dica.place(x=2, y=0) if dica else self.dica.place_forget()
         conversa = bool(pesquisador and pesquisador.em_conversa())
-        visto = c.winfo_width(), vez, self.pedido, conversa, self.ouvindo
-        if vez == "parado" and visto == self.pilula_vista and self.nivel_onda < 0.02:
+        visto = largura, altura, vez, bool(escrito.strip()), conversa, self.ouvindo
+        if vez == "parado" and visto == self.caixa_vista and self.nivel_onda < 0.02:
             return  # parada, não gasta nada
-        largura, altura = min(c.winfo_width() - 2 * m, 680), self.PILULA
-        x1, x2, y = (c.winfo_width() - largura) // 2, (c.winfo_width() + largura) // 2, m + altura // 2
         viva = vez != "parado"
         self.volta += 0.02 if vez == "pensando" else 0.01
         clarao = max(0.0, 1 - (time.monotonic() - self.acendeu) / 0.7) if vez == "ouvindo" else 0.0
-        self.nivel_onda, riscos = onda_de_voz(self.nivel_onda, vez, 34, "#f2fdff")
-        self.imagem_pilula = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(
-            largura, altura, altura // 2, AZUL, volta=self.volta if viva else None, brilho=0.35 + self.nivel_onda if viva else 0.0, clarao=clarao))
-        self.imagem_onda = figura(c, 36, 34, FUNDO, *riscos, guardar=False)
-        if visto != self.pilula_vista:
-            self.pilula_vista = visto
-            c.delete("all")
-            c.create_image(x1 - m, 0, anchor="nw", tags="pilula")
-            circulo(c, x1 + 32, y, 5, FUNDO, {"parado": "#2b4a5e"}.get(vez) or Barra.LUZES[vez])
-            fonte, caber = ("Segoe UI", 12), largura - 52 - (112 if conversa else 72)
-            texto = self.pedido[:1].upper() + self.pedido[1:]
-            medida = tk.font.Font(font=fonte)
-            if medida.measure(texto) > caber * 1.8:  # não cabe em duas linhas: fica o fim, que é o que está sendo dito agora
-                while medida.measure("..." + texto) > caber * 1.8:
-                    texto = texto.partition(" ")[2] or texto[1:]  # de palavra em palavra
-                texto = "..." + texto
-            vazio = {"ouvindo": "Pode falar...", "pensando": "Um instante...", "fala": "Respondendo..."}.get(
-                vez, "Diga \"Jarvis\" e faça o seu pedido" if self.ouvindo else "Microfone desligado")
-            c.create_text(x1 + 50, y, text=texto or vazio, anchor="w", width=caber, font=fonte, fill=TEXTO if texto else APAGADO)
-            c.create_image(x2 - (98 if conversa else 62), y - 17, anchor="nw", tags="onda")
+        self.nivel_onda, riscos = onda_de_voz(self.nivel_onda, vez, 30, "#f2fdff")
+        self.imagem_caixa = tk.PhotoImage(master=self.raiz, format="PPM", data=self.contorno.imagem(
+            largura, altura, 20, AZUL, volta=self.volta if viva else None, brilho=0.35 + self.nivel_onda if viva else 0.0, clarao=clarao, miolo=PAINEL))
+        self.imagem_onda = figura(c, 36, 30, PAINEL, *riscos, guardar=False)
+        if visto != self.caixa_vista:
+            self.caixa_vista = visto
+            c.delete("desenho")
+            direita, y = m + largura - 14, m + altura - 27
+            c.coords(self.campo, m + lateral, m + 16)
+            c.create_image(0, 0, anchor="nw", tags=("desenho", "caixa"))
+            circulo(c, m + lateral + 6, y, 4.5, PAINEL, {"parado": "#2b6a86" if self.ouvindo else "#4a5a66"}.get(vez) or Barra.LUZES[vez], tags="desenho")
+            c.create_text(m + lateral + 18, y, anchor="w", fill=APAGADO, font=("Segoe UI", 9), tags="desenho", text={
+                "ouvindo": "Ouvindo você", "pensando": "Pensando", "fala": "Respondendo"}.get(vez, "Microfone ligado" if self.ouvindo else "Microfone desligado"))
+            circulo(c, direita - 16, y, 16, PAINEL, AZUL if escrito.strip() else BOLHA, tags=("desenho", "enviar"))
+            c.create_text(direita - 16, y, text="\ue74a", fill=FUNDO if escrito.strip() else APAGADO, font=("Segoe MDL2 Assets", 11), tags=("desenho", "enviar"))
+            c.create_image(direita - 84, y - 15, anchor="nw", tags=("desenho", "onda"))
             if conversa:
-                circulo(c, x2 - 30, y, 14.5, FUNDO, Barra.CAIXA, tags="encerrar")
-                c.create_text(x2 - 30, y, text="\ue711", fill="#ffb4a8", font=("Segoe MDL2 Assets", 9), tags="encerrar")
-        c.itemconfig("pilula", image=self.imagem_pilula)
+                texto = c.create_text(direita - 112, y, text="✕  Encerrar", anchor="e", fill="#ffb4a8", font=("Segoe UI", 9), tags=("desenho", "encerrar"))
+                a, _, b, _ = c.bbox(texto)
+                caixa_redonda(c, a - 11, y - 13, b + 11, y + 13, 13, Barra.CAIXA, tags=("desenho", "encerrar"), fundo=PAINEL)
+                c.tag_raise(texto)
+        c.itemconfig("caixa", image=self.imagem_caixa)
         c.itemconfig("onda", image=self.imagem_onda)
 
     def minimizou(self, evento):
@@ -7388,8 +7383,12 @@ class Janela:
         self.enviar(re.sub(r"^jarvis\b[, ]*", "", texto))
 
     def digitado(self):
-        texto = self.entrada.get().strip().lower()
-        self.entrada.delete(0, "end")
+        escrito = self.escrito()
+        if escrito and escrito == self.ditado and self.vez in ("pensando", "fala"):
+            return  # é o que acabou de ser falado: ele já está atendendo
+        texto = " ".join(escrito.split()).lower()
+        self.escrever("")
+        self.pedido = self.ditado = ""
         if texto:
             self.pedir(texto)
 
@@ -7459,7 +7458,7 @@ class Janela:
                 return
             if isinstance(item, dict):
                 if "ditado" in item:
-                    if item["ditado"]:  # aparece na pílula, não no campo de digitar
+                    if item["ditado"]:  # desenhar_fala escreve na caixa de chat
                         self.pedido, self.pedido_ate = item["ditado"], None
                 elif "corrigir" in item:
                     antes, depois = item["corrigir"]
@@ -7845,7 +7844,7 @@ class Janela:
             self.desenhar_painel()
 
     def desenhar_reator(self):
-        """Reator do peito do Homem de Ferro, com a máscara no meio. Cresce com a janela."""
+        """Reator do peito do Homem de Ferro, aceso no meio. Cresce com a janela."""
         c = self.centro
         largura, altura = c.winfo_width(), c.winfo_height()
         raio = max(80, min(200, min(largura, altura) // 2 - 4) // 20 * 20)  # em degraus, para guardar poucos desenhos
@@ -7859,16 +7858,15 @@ class Janela:
             c, lado, lado, FUNDO, ("arco", "#12405a", 1.2 * k, raio, raio, 81 * k, 0, 360),
             *(("arco", AZUL, 6 * k, raio, raio, 72 * k, giro + i * 36, 18) for i in range(10)),
             ("arco", AZUL, 2 * k, raio, raio, 61 * k, 0, 360), ("arco", "#12405a", 1.2 * k, raio, raio, 55 * k, 0, 360)))
-        pulso = abs(self.passo % 30 - 15) / 30  # de 0 a 1: o brilho atrás da máscara e dos olhos
+        pulso = abs(self.passo % 30 - 15) / 30  # de 0 a 1: o brilho do meio
         if locutor and locutor.estado == "falando":  # acompanha a voz
             self.nivel += (locutor.nivel - self.nivel) * 0.5
             pulso = self.nivel
         pulso, lado = round(min(1, pulso) * 10) / 10, int(96 * k)  # maior que isso, os cantos tapariam os anéis
-        meio = lado / 2
-        olho = "#%02x%02x%02x" % tuple(round(a + (b - a) * pulso) for a, b in zip((150, 225, 245), (255, 255, 255)))
-        brilhos = (("bola", cor, meio, meio, (tamanho + 5 * pulso) * k) for cor, tamanho in (("#07182a", 42), ("#0a2a3f", 39), ("#0e4059", 36), ("#155f80", 33)))
-        c.itemconfig(self.nucleo, image=figura(c, lado, lado, FUNDO, *brilhos, ("arco", AZUL, 2 * k, meio, meio, 61 * k, 0, 360),
-                                               ("arco", "#12405a", 1.2 * k, meio, meio, 55 * k, 0, 360), *mascara(meio, meio, 36 * k, olho)))
+        meio, luz = lado / 2, 20 + 8 * pulso
+        c.itemconfig(self.nucleo, image=figura(
+            c, lado, lado, FUNDO, ("arco", AZUL, 2 * k, meio, meio, 61 * k, 0, 360), ("arco", "#12405a", 1.2 * k, meio, meio, 55 * k, 0, 360),
+            *(("bola", cor, meio, meio, (luz + mais) * k) for cor, mais in (("#07182a", 13), ("#0a2a3f", 9), ("#0e4a66", 5), (AZUL, 0), ("#bff3ff", -3)))))
 
     def desenhar_painel(self):
         c, largura, altura = self.painel, self.LATERAL, self.painel.winfo_height()
