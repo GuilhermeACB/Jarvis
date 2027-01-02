@@ -36,6 +36,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import winreg
 import winsound
 import zipfile
 import xml.etree.ElementTree
@@ -374,11 +375,16 @@ class Som:
         """Devolve True se abaixou alguma coisa agora."""
         with self.trava:
             self.desde, feitos = time.time(), []
+            vistos = set()  # o mesmo programa pode ter mais de um som aberto: o segundo acompanha o primeiro
 
             def ver(nome, tocando, controle):
                 agora = volume_de(controle)
-                if not tocando or agora < 0.05:
+                if not tocando or agora < 0.25:  # já está baixo: abaixar de novo iria sumindo com o som
                     return
+                if nome in vistos:
+                    por_volume(controle, self.baixos[nome][1])
+                    return
+                vistos.add(nome)
                 if nome in self.baixos and abs(agora - self.baixos[nome][1]) < 0.02:
                     return  # este já está baixo
                 self.baixos[nome] = agora, agora * ABAIXAR_PARA
@@ -1585,6 +1591,8 @@ VOCE_ESCOLHE = re.compile(r"(?:(?:ah|sei lá|pode|pode ser|então|uma|a|qualquer
 def musica_do_gosto(comando, respondendo=False):
     """"Coloca uma música do seu gosto": quem escolhe é o Jarvis, sem repetir as últimas. Devolve False se não for isso."""
     comando = " ".join(comando.split()).strip(" .,!?")
+    # "Não é essa que eu quero não, coloca uma do seu gosto": o pedido é o que vem depois
+    comando = re.sub(r"^não (?:é|era|foi|quero|gostei d)\w* ?(?:ess[ae]|iss?o|est[ae])\b.*?(?=\b(?:coloc|coloqu|bot[ae]|põe|toc|toqu|escolh))", "", comando)
     if re.search(ANOTAR, comando) or re.match(r"(?:qual|quais|que|o que|quem|por ?que|não)\b", comando):
         return False
     if not (MUSICA_DO_GOSTO.fullmatch(comando) or SEM_DIZER_QUAL.fullmatch(comando) or (respondendo and VOCE_ESCOLHE.fullmatch(comando))):
@@ -4004,6 +4012,10 @@ def comando_do_computador(comando):
             for ordem in quando:
                 executar_um(ordem)
             return True
+        if acao == "mexer nisso" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
+            windows_abaixa_em_chamada(parar=True)
+            falar("Pronto, o Windows não vai mais abaixar o som nas chamadas. Se alguma estiver aberta, vale a partir da próxima.")
+            return True
         if acao == "esvaziar a lixeira" and CONFIRMAR.fullmatch(comando) and not SO_EDUCACAO.fullmatch(comando):
             falar("Pronto, lixeira vazia." if esvaziar_lixeira() else "O Windows não deixou esvaziar a lixeira.")
             return True
@@ -4160,6 +4172,153 @@ def forcar_fechamento(certo, caminho):
         falar(f"O Windows não deixou encerrar {certo}.")
     else:
         falar(f"Pronto. Encerrei {certo}.")
+
+
+# ---------- Consertar o som sozinho ----------
+_COISA_COM_SOM = r"(?:som|áudio|volume|música|músicas|spotify|discord|jogo|youtube|navegador|opera|fone|headset|caixas? de som|rocket league|steam)"
+SOM_RUIM = re.compile(r"(?=.*\b" + _COISA_COM_SOM + r"\b).*(?:\b(?:baix[oa]|baixinh[oa]|sem (?:som|áudio|volume)|sumiu|no mudo)\b|\bnão (?:(?:está|tá|estou|tô|dá (?:pra|para)|consigo|to) )*(?:sa[ií]\w*|ouv\w*|escut\w*|tem(?= (?:o |nenhum )?(?:som|áudio|volume)\b)) ?(?:o |a |nenhum |nada )*).*")
+CONSERTAR_SOM = re.compile(r".*\b(?:consert|arrum|resolv|ajeit|normaliz|corrig|corrij|verific|checa|regul)\w*\b.*\b(?:som|áudio|volume|mixer)\b.*")
+NAO_E_SOM_RUIM = re.compile(r"\b(?:a?baix(?:a|ar|e|ou|ando)(?= (?:o|a|um|mais|esse|essa|pro|pra)\b)|abaix\w+|deix\w+|coloc\w+|bot[ae]\w*|põe|diminu\w+|fal[ae]r?|preço|valor|custo|nota|ping|fps|sua voz|voz|jarvis|você|eco|lembr\w+|anot\w+|toca|toque|(?:qual|quais|que|nome d[ae]) música|baixar|download|baixei)\b")
+
+
+def som_geral(nivel=None, mudo=None):
+    """(nível, está no mudo) do volume do Windows, mudando antes se for pedido."""
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    saida = ctypes.c_void_p()
+    if ctypes.windll.ole32.CoCreateInstance(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 1,
+                                            guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(saida)) != 0:
+        raise OSError("som indisponível")
+    with Com(saida) as lista, lista.pegar(4, ctypes.c_int(0), ctypes.c_int(1)) as aparelho, \
+            aparelho.pegar(3, guid("5CDF2C82-841E-4546-9722-0CF74078229A"), ctypes.c_uint(1), None) as controle:
+        if nivel is not None:
+            controle.chamar(7, ctypes.c_float(nivel), None, tipos=[ctypes.c_float, ctypes.c_void_p])
+        if mudo is not None:
+            controle.chamar(14, ctypes.c_int(mudo), None, tipos=[ctypes.c_int, ctypes.c_void_p])
+        valor, calado = ctypes.c_float(), ctypes.c_int()
+        controle.chamar(9, ctypes.byref(valor))
+        controle.chamar(15, ctypes.byref(calado))
+        return valor.value, bool(calado.value)
+
+
+def windows_abaixa_em_chamada(parar=False):
+    """O Windows abaixa 80% dos outros sons quando um programa abre uma chamada. Com parar=True, desliga isso."""
+    chave = r"Software\Microsoft\Multimedia\Audio"
+    if parar:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, chave) as aberta:
+            winreg.SetValueEx(aberta, "UserDuckingPreference", 0, winreg.REG_DWORD, 3)
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, chave) as aberta:
+            return winreg.QueryValueEx(aberta, "UserDuckingPreference")[0] != 3
+    except OSError:
+        return True
+
+
+som_pendente = None  # (pedido, programas, até quando): arrumar assim que o programa voltar a ter som
+
+
+def conferir_som_pendente():
+    global som_pendente
+    if not som_pendente:
+        return
+    pedido, nome, ate, olhado = som_pendente
+    if time.time() > ate:
+        som_pendente = None
+    elif time.time() - olhado > 3:
+        som_pendente = pedido, nome, ate, time.time()
+        abertos = []
+        sessoes_de_som(lambda identificacao, *_: abertos.append(programa_do_som(identificacao)))
+        if nome in abertos:
+            som_pendente = None
+            consertar_som(pedido)
+
+
+def consertar_som(comando):
+    """"Por que o Spotify está tão baixo?": procura o motivo no Windows e no Spotify e já arruma. Devolve False se não for com ele."""
+    global esperando_sim, som_pendente
+    pediu = CONSERTAR_SOM.fullmatch(comando) and not re.match(r"como\b", comando)
+    if NAO_E_SOM_RUIM.search(comando) or not (pediu or SOM_RUIM.fullmatch(comando)):
+        return False
+    sessoes, feito = [], []
+
+    def ver(identificacao, tocando, controle):
+        calado = ctypes.c_int()
+        controle.chamar(6, ctypes.byref(calado))
+        nivel = volume_de(controle)
+        baixo = som.baixos.get(identificacao)
+        if baixo and abs(nivel - baixo[1]) < 0.02:
+            nivel = baixo[0]  # o Jarvis abaixou só para escutar
+        sessoes.append((programa_do_som(identificacao), identificacao, tocando, nivel, bool(calado.value)))
+    sessoes_de_som(ver)
+    nomes = {programa for programa, *_ in sessoes}
+    if re.search(r"\b(?:spotify|músicas?)\b", comando):
+        alvo = {"Spotify"} & nomes
+        pedido = "Spotify"
+    elif re.search(r"\bjogo\b", comando):
+        alvo, pedido = {programa for programa, identificacao, *_ in sessoes if PASTA_DE_JOGO.search(identificacao)}, "o jogo"
+    elif re.search(r"\b(?:youtube|navegador)\b", comando):
+        alvo, pedido = {programa for programa in nomes if programa.lower() in NAVEGADORES}, "o navegador"
+    else:
+        alvo = {programa for programa in nomes if sem_enfeite(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", programa)) in sem_enfeite(comando)}
+        pedido = next(iter(alvo), None)
+        alvo = alvo or {programa for programa, _, tocando, _, _ in sessoes if tocando}
+    bonito = lambda programa: re.sub(r"(?<=[a-z])(?=[A-Z])", " ", programa[:1].upper() + programa[1:])
+    try:
+        geral, mudo = som_geral()
+        if mudo:
+            som_geral(mudo=0)
+            feito.append("o Windows estava no mudo e eu tirei")
+        if geral < 0.3:
+            som_geral(0.5)
+            feito.append(f"o volume geral estava em {round(geral * 100)} por cento e foi para 50")
+    except OSError:
+        geral = 1.0
+    for programa in sorted(alvo):
+        dele = [sessao for sessao in sessoes if sessao[0] == programa]
+        nivel, calado = min(sessao[3] for sessao in dele), any(sessao[4] for sessao in dele)
+        if calado:
+            feito.append(f"{bonito(programa)} estava no mudo e eu tirei")
+        if nivel < 0.9:
+            feito.append(f"{bonito(programa)} estava em {round(nivel * 100)} por cento no Windows e foi para 100")
+        if nivel < 0.9 or calado:
+            def mudar(identificacao, _, controle, passo=1.0):
+                if programa_do_som(identificacao) == programa:
+                    controle.chamar(5, ctypes.c_int(0), None, tipos=[ctypes.c_int, ctypes.c_void_p])
+                    som.ajustar(identificacao, controle, lambda atual: max(atual, passo))
+            for passo in (0.3, 0.5, 0.75, 1.0):  # aos poucos, para não estourar no ouvido
+                sessoes_de_som(lambda identificacao, tocando, controle: mudar(identificacao, tocando, controle, passo))
+                time.sleep(0.4)
+    if "Spotify" in alvo:
+        try:
+            aparelho = (api_spotify("GET", "/me/player") or {}).get("device") or {}
+            if aparelho.get("supports_volume") and aparelho.get("volume_percent", 100) < 60:
+                api_spotify("PUT", "/me/player/volume?volume_percent=90")
+                feito.append(f"o volume dentro do Spotify estava em {aparelho['volume_percent']} e foi para 90")
+        except Exception as erro:
+            print(f"(Não consegui ver o volume dentro do Spotify: {erro})")
+    if feito:
+        falar("Achei e já arrumei: " + "; ".join(feito) + ". Se ficar alto, diga: abaixa.")
+    elif pedido == "Spotify" and not alvo:
+        som_pendente = comando, "Spotify", time.time() + 1800, 0
+        falar("O Spotify está pausado, e aí o Windows não me mostra o volume dele. Pode dar play que eu já arrumo.")
+    elif pedido and not alvo:
+        falar(f"{pedido[:1].upper() + pedido[1:]} não está com som aberto agora. Coloque algo para tocar e me peça de novo.")
+    elif windows_abaixa_em_chamada():
+        falar("No Windows está tudo alto. Mas ele abaixa os outros sons sozinho quando tem chamada, tipo no Discord. Posso desligar isso?")
+        esperando_sim = "mexer nisso", None, time.time() + 30
+    else:
+        falar(f"Olhei tudo: o volume geral está em {round(geral * 100)} e os programas estão no máximo. Pode ser o botão do fone ou da caixa de som.")
+    return True
+
+
+CONSERTAR_INTERNET = re.compile(CORTESIA + r"(?:consert|arrum|resolv|ajeit|corrig|corrij)\w* (?:(?:a|minha|essa|aí|o|meu) )*(?:internet|rede|conexão|wi-?fi)\b.*")
+
+
+def consertar_internet():
+    """Limpa os endereços guardados pelo Windows, que é o que dá para arrumar sem derrubar a conexão, e mede de novo."""
+    subprocess.run(["ipconfig", "/flushdns"], creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=10)
+    falar("Limpei a memória de endereços da rede. Vou medir como ficou.")
+    executar_um("testa a internet")
 
 
 # ---------- Volume de um programa só ----------
@@ -5603,7 +5762,11 @@ UM_SO = re.compile(r"\b(?:anot\w+|adicion\w+|lembr\w+|lista|digit\w+|escrev\w+|p
 
 
 _FIM_DITO = r"(?:,? (?:por favor|aí|agora|jarvis|(?:pra|para) mim|um pouco|um pouquinho|mais|bem|só|já))*"
-_SOM = ((re.compile(_POLIDO + r"(?:(?:bem |um pouco |um pouquinho )?mais alto|aument(?:a|ar|e)|(?:tá|está) (?:muito )?baixo)" + _FIM_DITO), "aumenta o volume"),
+_SOM = ((re.compile(_POLIDO + r"(?:deix|coloc|bot|põe)\w* (?:o |a )?(?:som|volume)(?: do pc)? (?:bem |um pouco |um pouquinho )?mais baix[oa]" + _FIM_DITO), "abaixa o volume"),
+        (re.compile(_POLIDO + r"(?:deix|coloc|bot|põe)\w* (?:o |a )?(?:som|volume)(?: do pc)? (?:bem |um pouco |um pouquinho )?mais alt[oa]" + _FIM_DITO), "aumenta o volume"),
+        (re.compile(_POLIDO + r"(?:deix|coloc|bot|põe)\w* (?:o |a )?(?:spotify|música) (?:bem |mais |um pouco mais |um pouquinho mais )?baix[oa]" + _FIM_DITO), "abaixa o spotify"),
+        (re.compile(_POLIDO + r"(?:deix|coloc|bot|põe)\w* (?:o |a )?(?:som|áudio|volume|pc) no mudo" + _FIM_DITO), "tira o som"),
+        (re.compile(_POLIDO + r"(?:(?:bem |um pouco |um pouquinho )?mais alto|aument(?:a|ar|e)|(?:tá|está) (?:muito )?baixo)" + _FIM_DITO), "aumenta o volume"),
         (re.compile(_POLIDO + r"(?:(?:bem |um pouco |um pouquinho )?mais baixo|abaix(?:a|ar|e)|diminu(?:i|ir|a)|(?:tá|está) (?:muito )?alto)" + _FIM_DITO), "abaixa o volume"),
         (re.compile(_POLIDO + r"(?:toc\w+ (?:a próxima|outra)(?: música)?|(?:pul|pass)(?:a|ar|e) (?:essa|esta)(?: música)?|(?:troc|mud)(?:a|ar|e) (?:de |a |essa |esta )?música|outra música)" + _FIM_DITO), "próxima música"),
         (re.compile(_POLIDO + r"(?:volt(?:a|ar|e) (?:essa|a anterior|a de antes|a última)|toc\w+ a anterior)" + _FIM_DITO), "música anterior"),
@@ -5687,7 +5850,11 @@ def comando_do_dia_a_dia(comando):
         if padrao.fullmatch(comando):
             executar_um(certo)
             return True
-    if zap := MOSTRAR_ZAP.fullmatch(comando):
+    if consertar_som(comando):
+        return True
+    if CONSERTAR_INTERNET.fullmatch(comando):
+        consertar_internet()
+    elif zap := MOSTRAR_ZAP.fullmatch(comando):
         falar("Abrindo o WhatsApp")
         mostrar_whatsapp()
         if zap["resto"]:
@@ -5936,7 +6103,7 @@ def executar_um(comando):
     elif re.search(r"\bdata\b|\bque dia\b", comando):
         mostrar_barra("hora")
         falar(datetime.date.today().strftime("Hoje é %d/%m/%Y"), na_barra=False)
-    elif re.search(r"\b(sair|desligar|tchau)\b", comando):
+    elif re.search(r"\b(sair|desligar|tchau)\b", comando) and not re.search(r"\bnão\b", comando):
         falar("Até logo, senhor.")
         return False
     elif pesquisador and pesquisador.configurada():
@@ -7485,6 +7652,7 @@ def trabalhar(janela):
                     mostrar_barra("fim")
                     atender()
             conferir_desligamento()
+            conferir_som_pendente()
             if pesquisador.falar_prontas() and conversando and microfone and janela.ouvindo:
                 seguir()
             if pesquisador.ignorou:
